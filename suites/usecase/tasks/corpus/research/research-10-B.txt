@@ -1,0 +1,436 @@
+# Source B. Generative AI with Python and PyTorch, 2nd ed. (Babcock & Bali), Chapter 9: LLM Optimization Techniques
+
+## 9
+
+## LLM Optimization Techniques
+
+[B1] The world of transformer-based architectures is in a race to develop the largest and most capable models at breakneck speed. Models like GPT-2, once considered so large and advanced that they were seen as potentially harmful if released widely 1, 2, are now viewed as small by today’s standards, where models run into billions of parameters. Research teams at OpenAI, Google, and others have consistently delivered increasingly powerful models, driven by the idea that “ larger models are better.” 3, 4 But was it really just about scale all along?
+
+[B2] With models now consuming vast amounts of internet-scale data and requiring enormous hardware resources, what lies ahead? Concerns around environmental impact, affordability, and accessibility are leading researchers to explore more efficient, optimized ways to achieve similar—or even better—performance.
+
+[B3] In this chapter, we will cover:
+
+[B4] - Motivations behind the need to optimize
+
+[B5] - Techniques for optimizing different stages of training large models like LLMs
+
+[B6] - Emerging trends that promise further efficiency and optimization in the broader AI ecosystem
+
+[B7] All the code snippets presented in this chapter can be run directly in Google Colab. For reasons of space, import statements for dependencies have not been included, but readers can refer to the GitHub repository for the full code: https://github.com/PacktPublishing/Generative-AI-with-Python-and-PyTorch-Second-Edition.
+
+[B8] While we’ll focus mainly on LLMs, these techniques can be applied to other deep learning domains, such as computer vision, audio, and video. Many of these methods are also adaptable to non-transformer-based architectures, as we’ll explore in upcoming sections.
+
+## Why optimize?
+
+[B9] The chapters so far have shown that training large, billion-parameter models is far more complex than just importing a few libraries and pressing Run. Building and utilizing these large models demands a series of precise steps that go beyond data science and deep learning—it requires substantial engineering effort. But the challenges don’t end there.
+
+[B10] Training large models involves intensive manual work to curate datasets, the setup of training infrastructure with servers powered by thousands of GPUs, and a significant amount of electricity 5, 6 ! For instance, Google’s PaLM reportedly cost around USD 27 million in training expenses alone:
+
+[B11] Figure 9.1: A tweet on X.com discussing the estimated cost of training LLMs like LLaMA and PaLM (source: X.com 7)
+
+[B12] To get a better idea of how costly it can be to train an LLM, let’s walk through a back-of-the-envelope calculation.
+
+[B13] These costs are purely for education purposes and actual costs may vary depending on a number of factors. These calculations ignore costs associated with preparing datasets, false starts/training failures, infrastructure issues, and so on.
+
+[B14] Let us begin by defining some parameters for our calculations:
+
+[B15] - Model in consideration: LLaMA 3.1-405B
+
+[B16] - Model parameters: 405 billion (or 405e9)
+
+[B17] - Dataset size: 15 trillion tokens (or 15e12)
+
+[B18] - Cost associated with forward and backward pass operations: 1
+
+[B19] - Efficiency of multi-GPU setup: 25% (in terms of teraflops)
+
+[B20] - For hourly rates associated with different GPUs, we leverage fullstackdeeplearning.com as our source
+
+[B21] - GPU type for our training setup: A100 (you can experiment with other options as well)
+
+[B22] Based on these parameters and assumptions, the approximate amount of compute requirements is equivalent to the size of the model (number of parameters) times the size of the dataset times the number of operations in the forward as well as the backward pass. The same can be simulated as shown in the following snippet:
+
+[B23] APPROX_COMPUTE_REQUIRED = model_size * dataset_size
+    * forward_backward_pass_ops
+print(f"We will need approximately \033[1m{APPROX_COMPUTE_REQUIRED}\033[0m FLOPs to train \033[1m{model_name}\033[0m")
+print(",where FLOPs is Floating Point Operations Per Second")
+
+[B24] # Output
+We will need approximately 6.075e+24 FLOPs to train LLaMA3.1 ,where FLOPs is Floating Point Operations Per Second
+
+[B25] Next, we need to calculate the amount of time and associated cost it would take to support this compute requirement using a single A100 GPU. We calculate the compute time using the approximate compute requirements (we just calculated this in the previous snippet) and divide it by the number of floating-point operations our chosen GPU is capable of. Keep in mind that we have to also adjust for the efficiency factor as, due to operational aspects, it is not possible to utilize a GPU at 100%. The following snippet presents simplified calculations for both:
+
+[B26] gpu = 'a100'
+COMPUTE_TIME = APPROX_COMPUTE_REQUIRED/(gpu_details.get(gpu)
+    .get('flops')*hour_constant*gpu_efficiency)
+TRAINING_COST = COMPUTE_TIME*gpu_details.get(gpu).get('cost')
+print(f"We will need approximately \033[1m{COMPUTE_TIME:.2E}\033[0m GPU hours to train \033[1m{model_name}\033[0m on a \033[1m{gpu}\033[0m GPU")
+print(f"We will need approximately spend \033[1m${TRAINING_COST:,.2f}\033[0m to train \033[1m{model_name}\033[0m on a \033[1m{gpu}\033[0m GPU")
+
+[B27] # Output
+We will need approximately 1.08E+07 GPU hours to train LLaMA3.1 on a a100 GPU
+We will need approximately spend $11,899,038.46 to train LLaMA3.1 on a a100 GPU
+
+[B28] A whopping USD 11 million—even without accounting for real-world factors like training restarts and infrastructure failures. While the actual costs may vary, this calculation provides perspective on how capital-intensive the LLM race has become. In the notebook associated with this chapter, we continue with this example to explore the costs of fine-tuning such large models: https://github.com/PacktPublishing/Generative-AI-with-Python-and-PyTorch-Second-Edition/blob/main/ch_09/01_llm_training_and_scaling.ipynb.
+
+[B29] Fortunately, scale isn’t the only factor determining a model’s effectiveness. In 2020, Kaplan et al., in their work Scaling Laws for Neural Language Models 8, shared valuable insights by defining scale as a function of N, D, and C, where:
+
+[B30] - N: Model parameters excluding embeddings
+
+[B31] - D: Size of the dataset
+
+[B32] - C: Compute used for training the model
+
+[B33] Figure 9.2: Impact of compute, dataset size, and number of parameters on model performance 8
+
+[B34] Through experiments and data, the work illustrates that:
+
+[B35] - Performance depends strongly on the scale and weakly on the model shape.
+
+[B36] - Performance improves predictably as long as we scale up N and D. Every time we increase model size 8x, we only need to increase the dataset by roughly 5x.
+
+[B37] - Large models are more sample-efficient than small models, reaching the same level of performance with fewer steps and fewer data points.
+
+[B38] These insights set the stage for Hoffman et al.’s 2022 work Training Compute-Optimal Large Language Models, 9 which argues that LLMs are significantly undertrained. In other words, models tend to be far too large for their compute budgets and datasets. Figure 9.3 illustrates their findings, showing the compute requirements and parameter counts across different models.
+
+[B39] Figure 9.3: Even though undertrained, LLMs increasingly show performance improvement with increasing dataset size 9
+
+[B40] This work demonstrated room for improvement through a 70-billion-parameter model named Chinchilla. Chinchilla was four times smaller than Gopher (a 280-billion-parameter model), yet was trained on four times more data (1.3 trillion tokens for Chinchilla vs. 200 billion for Gopher). Despite its smaller size, Chinchilla outperformed Gopher on every evaluated task.
+
+[B41] This discussion underlines the importance of scale in LLMs and the considerable capital required to train and serve these models (with inference being costly as well). It also presents a clear motivation to explore optimization techniques across an LLM’s lifecycle, expanding their accessibility and impact. In the following sections, we will cover several such techniques to improve efficiency in training and deployment.
+
+## Pre-training optimizations
+
+[B42] Optimizations take effect from the very beginning of the LLM lifecycle. The pre-training step involves the largest amount of data and is impacted by architectural aspects of the model: its size (parameters), shape (width and depth), and so on. In this section, we will begin by understanding the impact and possible improvements we can achieve related to datasets and later present techniques to bring in optimizations from an architectural standpoint.
+
+## Data efficiency
+
+[B43] Data efficiency in LLMs is about maximizing the quality of learning from the available data while minimizing the required dataset size and computational resources. Large datasets are costly to process, and redundant or noisy data can negatively impact model performance. Therefore, data efficiency techniques aim to achieve high model accuracy and generalization with a reduced or optimized dataset. This process includes filtering data for quality, reducing redundancy, and applying sampling techniques to emphasize high-value samples.
+
+[B44] Revisiting our discussion on Scaling Laws for Neural Large Models by Kaplan et al. 8, the authors showcase an almost linear performance boost (test loss) as we increase the size of the dataset. They also note that larger models are sample-efficient and are able to extract much more performance from similar-sized datasets. These insights indicate the importance of datasets altogether.
+
+[B45] Taking this one step ahead, researchers at Anthropic presented an interesting work titled Scaling Laws and Interpretability of Learning from Repeated Data, 10 which explores the impact of datasets even further. Key insights are as follows:
+
+[B46] - Repeated data in training, even in small fractions, can significantly harm model performance, as demonstrated by an 800 M parameter model’s degradation to the level of a 400 M parameter model when 0.1% of the data is repeated 100 times.
+
+[B47] - The presence of repeated data leads to a double descent phenomenon, where test loss increases midway through training due to a shift from generalization to memorization, consuming a significant portion of the model’s capacity.
+
+[B48] - Data repetition disrupts internal mechanisms, such as induction heads, which are critical for generalization, thus providing a potential explanation for the observed performance degradation.
+
+[B49] Other notable works, such as Deduplicating Training Data Makes Language Models Better 11 and Deep Double Descent, 12 showcase how the presence of duplicate (or near-duplicate) data points impacts model performance negatively. Addressing such concerns leads to multifold performance boosts across training and inference. Next, we will explore some architectural improvements and their impact on overall efficiencies.
+
+## Architectural improvements
+
+[B50] The model’s architecture forms the backbone of the entire pipeline. While the original vanilla transformer brought a significant leap in performance, the scale of modern transformer variants has outpaced these early improvements. Moreover, researchers have devised innovative techniques to keep pushing the boundaries. In this section, we’ll explore some of these methods and provide references for readers interested in a deeper dive.
+
+## Quantization and mixed precision
+
+[B51] Although technically not an architectural improvement, this technique operates at an even more granular level. A model’s size is determined by its number of parameters, and since these often run into billions, the memory required to represent them has a substantial impact. Each parameter is typically stored as a floating-point number, occupying 32 or 64 bits (for fp32 and fp64, respectively). Multiplied billions of times, this results in models that require hundreds of gigabytes of storage.
+
+[B52] Quantization aims to reduce the number of bits needed to store these weights by binning floating-point values into lower-precision buckets. This reduces memory usage with minimal impact on performance. Small-precision losses are acceptable till the model performance is within the required levels. For instance, a weight value like 3.1457898 could be quantized to 3.1458 using a scheme that retains four decimal places. Such a scheme might lead to a slight change in, for instance, loss calculations or weight updates during the backward pass of the training step. Further reductions in precision are possible by using even fewer bits, though at the cost of potentially greater performance degradation.
+
+[B53] For instance, continuing with the same example, a scheme that quantizes the original value of 3.1457898 to 3.2 might have a considerable impact on overall model performance. Figure 9.4 illustrates this concept:
+
+[B54] Figure 9.4: Quantization of floating-point numbers
+
+[B55] As you can see, 4-bit quantization uses more smaller bins where the density of weights is higher and fewer larger bins for weights away from the mean.
+
+[B56] The 4-bit float representation employs an intelligent approach based on the distribution of model weights. Most weights tend to cluster near zero, with minor differences requiring higher precision, while fewer weights have larger values. To accommodate this, asymmetric binning is used: more smaller bins are allocated for values near the mean to maintain precision, while fewer larger bins handle outliers further from the mean.
+
+[B57] In addition to quantization, mixed-precision techniques offer another path to reducing memory and computational demands without sacrificing significant accuracy. These methods combine different numerical formats, such as bfloat16, int8, and more, to optimize efficiency and performance during training or inference. Let us check out two widely used numerical formats in brief:
+
+[B58] - bfloat16 ( Brain Floating Point 16):
+
+[B59] - Unlike traditional 16-bit floating-point numbers (fp16), bfloat16 retains an 8-bit exponent, similar to fp32, but reduces the mantissa to 7 bits.
+
+[B60] - This design allows bfloat16 to represent a much larger range of values compared to fp16 (half-precision IEEE format where fp32 is also called full-precision IEEE format), making it more robust to underflow and overflow during training.
+
+[B61] - bfloat16 is widely used in modern training frameworks, particularly on hardware like TPUs and NVIDIA GPUs, where native support is available.
+
+[B62] - int8 ( Integer 8-Bit):
+
+[B63] - int8 significantly reduces memory and compute requirements by representing weights and activations as 8-bit integers.
+
+[B64] - Representation of floating-point numbers into integers follows the concepts of quantization (i.e., we intelligently map floating numbers into integer buckets using scaling factors).
+
+[B65] - To maintain accuracy, quantization-aware training or fine-tuned post-training quantization schemes are employed to map fp32 weights to int8 with minimal precision loss.
+
+[B66] Figure 9.5 presents the formats to showcase the differences in how numbers are represented in memory:
+
+[B67] Figure 9.5: Formats to represent floating-point numbers
+
+[B68] In the preceding figure, we can also see how there is a slight change in the value of the original number represented in different formats. The error, although minimal, does have an impact on the final performance of the model.
+
+[B69] Post-training quantization (PTQ), unlike mixed-precision training, is performed after the model has been fully trained in high precision. In PTQ, weights are converted to lower-precision formats such as int8 or bfloat16, with techniques like static quantization using pre-calibrated scaling factors or dynamic quantization, which adjusts on the fly at runtime. PTQ is particularly advantageous for deployment scenarios, where reduced memory and latency are critical. The following snippet presents how to quantize a BERT model using PyTorch utilities for PTQ:
+
+[B70] MODEL = "bert-base-uncased"
+tokenizer = AutoTokenizer.from_pretrained(MODEL)
+model = AutoModelForCausalLM.from_pretrained(MODEL)
+quantized_model = torch.quantization.quantize_dynamic(
+    model, {torch.nn.Linear}, dtype=torch.qint8
+)
+
+[B71] # Output
+# model sizes (utility and print statements removed for brevity)
+Original model's size: 3504457536 bits | 438.06 MB
+Quantized model's size: 764995392 bits | 95.62 MB
+
+[B72] The snippet shows a reduction of more than 75% in the size of the model. Hugging Face also provides similar utilities with more features and capabilities.
+
+[B73] Apart from the improvements, there are a few challenges associated with model quantization. To address potential issues with gradient underflow in mixed-precision training, techniques like loss scaling are employed, temporarily amplifying loss values during backpropagation to ensure numerical stability. Modern frameworks, including PyTorch and TensorFlow, now support Automatic Mixed Precision (AMP), streamlining the process of applying these techniques by dynamically selecting precision modes during training, thus giving rise to the concept of Quantization-Aware Training (QAT).
+
+[B74] These optimizations, whether through quantization or mixed precision, allow for substantial gains in efficiency, enabling LLMs to be trained and deployed at scales previously considered impractical. In the associated notebook for this chapter/section, we walk through the format representation steps as well as understand the impact of quantization on model size.
+
+## A brief note on 1-bit transformers
+
+[B75] 1-bit transformers 13, 14 take quantization to an extreme by representing model weights and activations using only a single bit. This drastically reduces the memory and computational requirements, making it possible to train and deploy large models on systems with limited resources.
+
+[B76] To minimize the accuracy loss caused by such aggressive quantization, techniques like error compensation and gradient clipping are used. While still in the early stages of research, 1-bit transformers have shown that even at this level of precision, models can achieve comparable performance to their higher-precision counterparts in certain tasks.
+
+## Architectural efficiencies
+
+[B77] Over the years, researchers have taken different paths to bring in improvements by developing more efficient variants, Figure 9.6 presents a taxonomy of various architectures. The architectures are grouped based on key techniques leveraged by authors/teams to improve memory or computational efficiencies.
+
+[B78] Figure 9.6: A taxonomy of efficient transformer architectures 15
+
+[B79] As illustrated in the preceding figure, some of the proposed architectures also leverage multiple techniques. For instance, Big Bird leverages concepts such as sparse attention along with random attention to bring in the required efficiencies. Next, we will cover some of the key improvements such as more efficient attention layers and architectural improvements with references for a more detailed understanding.
+
+## Efficient attention layers
+
+[B80] Attention is by far one of the most important constituents of this transformer-led AI revolution. At the core of it, the calculation of attention scores is a bunch of matrix multiplication steps, as shown in Figure 9.7 for reference:
+
+[B81] Figure 9.7: Operations associated with the calculation of attention scores 15
+
+[B82] In its standard form, attention calculation is an O(N 2) operation, where N is the length of the sequence. The following methods help in overcoming this quadratic time complexity while minimizing any negative impact on the model performance.
+
+## Sparse attention
+
+[B83] Instead of computing attention weights for every pair of tokens in the input sequence, sparse attention focuses only on a subset of tokens, exploiting patterns in the data or task-specific properties. To put things into perspective, think about decoder-only architectures like GPT trained with an auto-regressive language objective.
+
+[B84] Such an objective puts a constraint on the attention layer to be causal, and thus, only the lower-triangular attention matrix is useful (but the computation is still done for the whole matrix).
+
+[B85] Different architectures leverage specific patterns to bring in efficiencies. For instance, fixed-pattern setups include local and strided attention mechanisms in which each token attends to only nearby tokens or a subset of positions for every k-th token, respectively. Other works have also explored the concept of learned patterns where the model learns which pairs are most relevant and computes attention only for those pairs. Models such as Sparse Transformers 16, Longformer 17, and Big Bird 18 leverage sparse attention to their advantage.
+
+## Flash attention
+
+[B86] Flash attention takes the route of hardware-based improvements and efficiencies to tackle the O(N 2) time complexity of attention score calculation. Tri Dao et al. 19 make efficient use of the GPU memory hierarchy in terms of bandwidth and memory size. For a GPU like A100, the SRAM is the smallest but fastest followed by HBM as compared to CPU DRAM. They present two main techniques for using this hierarchy:
+
+[B87] - Kernel Fusion: The basic idea is to reduce the amount of I/O for different operations. Typically, for multiple elementwise operations such as matrix multiplication, masking, softmax, and so on, the input is read from HBM and written back after each operation. Instead, kernel fusion combines all steps into a single read-and-write operation. This is effective during inference but less so during training as there is a need to maintain intermediate steps for backpropagation.
+
+[B88] - Tiling: In very simple terms, tiling refers to breaking the overall attention calculation into smaller and manageable groups of operations that fit into fast and low-latency GPU memory. For instance, instead of computing softmax across the entire attention matrix at once, FlashAttention computes it over smaller chunks in a numerically stable and tiled fashion thus making use of faster memory without the need to store large matrix.
+
+[B89] The authors of this work showcase that flash attention is up to 20 times more memory efficient without a noticeable drop in performance. FlashAttention is particularly useful in compute-constrained environments such as edge devices. Some of the improvements presented in this work (and its subsequent versions, i.e., FlashAttention2 and 3) exploit the underlying improvements in GPU technology. PyTorch and other deep learning frameworks have easy-to-use implementations available, making it simple to leverage such improvements at a wider scale.
+
+## Efficient architectures
+
+[B90] As briefly mentioned earlier, there are a number of different patterns and techniques that have been developed and leveraged by different architectural improvements over the years. In this section, we will touch upon a few architectures that have paved the way for even more powerful and larger models.
+
+## Linformer
+
+[B91] Linformer or Linear Transformer 20 reduces the quadratic computation complexity to linear complexity of O(Nk) by projecting the NxN attention matrix into a lower-dimensional space of size Nxk, where k << N. This low-rank approximation is achieved by learning the projection matrices. This lower-dimensional attention matrix reduces each token’s attention to a fixed number of k dimensions, irrespective of the sequence length N.
+
+[B92] The improvements achieved by the Linformer architecture inspired the LoRA technique for optimized fine-tuning; we will cover this in the next section.
+
+## Reformer
+
+[B93] The Reformer architecture was presented by Kitaev et al. 21 in 2022 and showcased memory and computation efficiencies. The proposed architecture makes use of Locality Sensitive Hashing (LSH) for sparse attention and reversible layers to reduce memory usage during training. The LSH attention layer only computes attention for tokens that hash to the same bucket, thereby reducing the complexity to O(NlogN). The reversible layers, on the other hand, avoid storing intermediate activation values by recomputing them during backpropagation. This reduces memory requirements similar to the kernel fusion proposed with FlashAttention.
+
+## Big Bird
+
+[B94] Big Bird 18 not only showcases performance improvements in terms of memory and compute but also the ability to leverage longer input sequences. This work leverages a hybrid attention setup comprising random, local, and global attention to provide sufficient coverage for tasks while maintaining sparsity. This architecture is able to manage 8x longer sequences than standard transformers, all while maintaining similar performance. This work has been key for understanding use cases that require long input sequences with linear time complexity.
+
+[B95] This was a very brief summary of various improvements. You are encouraged to check the referenced works for more details and improvements. Before we move on to the next stage of the LLM lifecycle, we will briefly touch upon the mixture of experts.
+
+## Mixture of experts
+
+[B96] The idea of a Mixture of Experts (MOE) isn’t exactly a new one (just like a number of other improvements we have seen). Their importance stems from the fact that this idea actually works at the scale of LLMs (and architectures of similar or larger size) as well. Figure 9.8 presents the high-level idea behind MOE:
+
+[B97] Figure 9.8: Illustration of token routing for MOE where each expert resides on a separate device (e.g.: GPU/TPU) to achieve stable scalability 22
+
+[B98] MOE is an advanced architecture designed to leverage a subset of components (or experts) rather than the whole architecture itself, thereby achieving higher scalability and efficiency. At a high level, the following are the key components of an MOE setup:
+
+[B99] - Experts: Independent modules or blocks of the network where each can be trained to specialize in a specific task
+
+[B100] - Router: A module (could even be the neural network itself) that learns to select which experts to leverage (or activate) for a given input based on different criteria
+
+[B101] One of the key architectures in this space is the Switch Transformer 22 by researchers at Google. This work was successful at scaling the MOE architecture to a 1.6-trillion-parameter model while maintaining computational efficiency. Key contributions of this work include:
+
+[B102] - Single-expert routing where the expert is selected based on its relevance to the gating mechanism leading to computational efficiencies
+
+[B103] - Load balancing through auxiliary loss to ensure tokens are distributed evenly across experts, preventing under- and over-utilized experts
+
+[B104] Despite the size, the Switch Transformer was shown to train about 4 times faster than its comparable-sized dense counterparts. MOE is a category of sparse models and is highly effective in scenarios where high throughput is required and is supported by the availability of multiple devices.
+
+[B105] Mixtral 8x7B 23 is another key architecture in this space. Despite its smaller size, the model is able to punch above its weight and outperform models like LLaMa2 70B and is much faster during inference. It leverages sparse routing, which selects the two most relevant experts per token to improve the computational efficiency of the setup. The model also supports context sizes of up to 32k tokens. It is open source and freely available through Hugging Face and more.
+
+[B106] As a closing note to this section, it is important to also mention Gemini 1.5 24 from Google. This is a sparsely gated MOE with multimodal capabilities. It features dynamic expert routing to activate multiple experts for each input to ensure diversity and specialization without compromising on throughput. It leverages sparse activation to scale without requiring prohibitive compute resources. This work presents and overcomes a number of unique challenges associated with training MOE on hundreds of devices with extremely large datasets.
+
+[B107] Next, let us explore improvements in the next stage of the LLM lifecycle – fine-tuning.
+
+## Fine-tuning optimizations
+
+[B108] The pre-training step is by far the biggest in terms of data and compute requirements for the whole of the LLM’s lifecycle. Yet fine-tuning is quite resource-intensive when we compare it to traditional machine learning and deep learning workflows. Fine-tuning is also a very important step in improving the quality of the models; hence, it makes sense to understand how we can optimize this step without impacting the performance. Efficiencies in this step also enable us to iterate faster, thereby improving adaptability in many fast-moving domains. In this section, we will focus on some interesting efficient methods.
+
+## Parameter efficient fine-tuning
+
+[B109] In the traditional setting, fine-tuning the model refers to updating all parameters of a given model for a specific downstream task. This is not only expensive in terms of time and compute costs but is also becoming increasingly difficult due to the extremely large size of models. In the recent past, the ability to only update a few layers while keeping the rest of the layers frozen has been popularized by the transfer learning 25 paradigm shift.
+
+[B110] Parameter Efficient Fine Tuning (PEFT) takes this aspect even further by coming up with more efficient methods to update a tiny fraction of parameters while achieving equally performant fine-tuned models. In this section, we will cover a few such methods.
+
+## Additive PEFT
+
+[B111] This category of PEFT involves the addition of new tunable layers to the existing model. We keep the existing pretrained model’s weights frozen and update only the newly added layers during the fine-tuning phase. There are a few different methods within this category.
+
+## Prompting tuning
+
+[B112] The usual manual prompting (or hard prompting) works to a great extent but requires a lot of effort to create a good prompt. On the other hand, soft prompts are learnable parameters/tensors added to input embeddings and optimized as per task(s) and dataset. Prompt tuning is a form of soft prompting technique that involves introducing task-specific tokens or virtual tokens to the model’s input space. The virtual tokens are not part of the actual vocabulary of the model and only specify the task. The dimensionality of virtual tokens is the same as the input token embedding size. Figure 9.9 illustrates the soft prompting technique.
+
+[B113] Figure 9.9: Soft prompting additive PEFT technique
+
+[B114] As shown in the preceding figure, during fine-tuning, the base model weights are frozen and only the virtual token embedding layer is trained/updated. Soft prompting supports mixed-task batch fine-tuning, and hence there is no need for separate heads for each task.
+
+[B115] We will have a quick hands-on exercise to understand soft prompting better. In the following snippet, we will briefly look at using PEFT config to set up the model object to classify prompts as toxic or non-toxic from the ToxicChat dataset (we will skip presenting the data preparation, training, and inference sections for brevity):
+
+[B116] [Code listing omitted: 11 lines]
+
+[B117] # Output : trainable params: 12,288 || all params: 559,226,880 || trainable%: 0.0022
+
+[B118] The peft library from Hugging Face makes it extremely simple to explore and leverage the soft prompting technique without any changes required for data preparation, training, and inference. Prefix tuning 26 is another form of soft prompting technique similar to the prompt tuning we just discussed. The main difference as compared to prompt tuning is that prefix tuning inserts prefix parameters to each transformer block instead of just the input embedding layer. The performance of prefix tuning is comparable to fully fine-tuned models but with 1,000 times fewer parameters and far fewer data requirements. P-tuning 27 and Multi-Task Prompt Tuning (MPT) 28 are also variations of soft prompting with similar efficiency gains.
+
+## Reparameterization PEFT
+
+[B119] Reparameterization using Low-Rank Approximation (LoRA) 29 is one of the most effective and popular PEFT techniques out there. This technique smartly leverages matrix decomposition to bring in efficiencies. In a typical fine-tuning scenario, during backpropagation, we update the whole weight matrix for the model, as seen on the left of the following figure:
+
+[B120] Figure 9.10: LoRA-based reparametrization PEFT technique. Left: The general case of model fine-tuning involves updating the whole matrix. Right: A low-rank approximation of the weight matrix is updated keeping the original weights frozen
+
+[B121] As shown on the right of Figure 9.10, during the backward pass, we decompose the weight update matrix (W d) into two lower-rank matrices W a and W b of rank r. This helps in achieving a 100 to 1000x reduction in weights to be updated. Let us work through an example to understand this better.
+
+[B122] In the following snippet, we will showcase the steps to prepare QLoRA configuration to fine-tune an instance of the LLaMA-3.2 one-billion-parameter model on a task of text-to-SQL conversion. We will skip the data preparation, training, and inference sections for brevity. Check out the associated notebook for a complete walk-through:
+
+[B123] [Code listing omitted: 34 lines]
+
+[B124] As we saw with prompt tuning, a QLoRA-based setup leaves data preparation, training, and inference workflows unchanged. There have been a number of improvements since the original LoRA paper was presented. LoHA, IA3, QLoRA, and so on extend on the same basic idea of matrix decomposition to bring in efficiencies.
+
+## Inference time improvements
+
+[B125] We covered a number of important techniques to bring in efficiencies during the overall training workflow. However, a major part of an LLM’s lifecycle is the inference aspect (i.e., the actual utilization of such models for different real-world use cases). Due to their immense size, the infrastructure requirements are very large and expensive. To improve upon this and bring down associated operational costs, the following techniques prove quite beneficial:
+
+[B126] - Offloading is a smart way of leveraging compute and data storage responsibilities across hardware devices effectively. The most widely used techniques involve moving parts of the model (layers/blocks) to secondary memory or NVMe when not actively used. This reduces GPU memory usage and allows for larger models to fit within limited resources. Microsoft’s DeepSpeed and Hugging Face’s bitsandbytes are two popular libraries that provide interfaces to handle such capabilities seamlessly.
+
+[B127] - Batch inference is not a new concept but comes in very handy, especially when it comes to LLMs being used by a large number of users. The objective is to leverage data parallelism to increase model throughput. Instead of processing one input query at a time, a batch of inputs is fed into the model during inference time. GPUs/TPUs can process batched data more efficiently and make the overall pipeline more cost-effective by reducing idle time.
+
+[B128] - Sharding is similar to offloading but extends to multiple acceleration devices (GPUs or nodes in a cluster) to distribute computational and memory load. This technique leverages effective and high-speed communication between devices to ensure that outputs from one shard (parameters, activations, and so on) seamlessly feed into the next. This helps in bringing computational parallelism to the overall pipeline. OpenAI models extensively use parameter and pipeline sharding 30 to achieve global scalability of their products.
+
+[B129] - KV caching 31: In transformer-based architectures, during inference, each token’s processing involves computing attention scores against all previous tokens, leading to quadratic time complexity relative to the sequence length. KV caching addresses this by storing the key and value tensors from previous decoding steps, allowing the model to reuse these tensors instead of recomputing them for each new token. This approach transforms the attention mechanism’s complexity from quadratic to linear, significantly reducing computational load and latency during inference. However, implementing KV caching requires additional memory to store these tensors, which can become substantial with longer sequences.
+
+[B130] Apart from these, models that leverage architectural improvements in the form of mixed-precision training, sparse attention, and so on are an order of magnitude more efficient for real-world use cases than LLMs trained without any of these techniques.
+
+## Emerging trends and research areas
+
+[B131] We have covered quite a bit of ground in this chapter so far; before we close, let us quickly touch upon a few emerging trends specifically aimed toward bringing improvements and efficiencies.
+
+## Alternate architectures
+
+[B132] Earlier in the chapter, we covered a number of variations of the transformer architecture that make use of different tricks and techniques to bring in efficiencies. Mamba 32, 33 and RWKV 34 are two alternate architectures developed from the ground up and are aimed at solving bottlenecks with transformer architectures while maintaining their immensely powerful characteristics.
+
+[B133] Mamba is a Selective State Space Model (SSM or S4) that improves over transformer architectures while scaling linearly in sequence length. SSMs are designed to selectively identify and focus on the most relevant parts of the input sequence as compared to transformers and traditional SSMs that process all inputs uniformly. They combine the best elements from classical RNNs, transformers, and even convolutional models. The original work’s key contributions include a hardware-aware/optimized algorithm and a selection mechanism that allows state transitions to dynamically depend on input data. This architecture also eliminates attention blocks, which significantly simplifies the architecture and reduces memory and compute requirements.
+
+[B134] RWKV is another architecture that aims at uniquely leveraging RNNs’ autoregressive and sequential inference capabilities combined with the parallelism offered by transformers. It uses a customized set of CUDA kernels to handle matrix multiplications and other tasks more efficiently and also uses time-shifted gating to enhance its ability to capture temporal dependencies. Similar to Mamba, RWKV’s memory usage also scales linearly with sequence length.
+
+[B135] In their current state, both architectures showcase good potential but are yet to see widespread adoption.
+
+## Specialized hardware and frameworks
+
+[B136] When it comes to LLMs and other foundational models, we leverage specialized hardware devices in the form of GPUs and TPUs. Of late, there are a number of other specialized hardware devices being developed to speed up and bring efficiencies to the overall ecosystem.
+
+[B137] Neural Processing Units (NPUs) are specialized hardware accelerators designed to enhance neural network operations/workloads, as opposed to GPUs, which are designed to handle parallel computation of general tasks. NPUs leverage techniques like INT4 acceleration and microtile inferencing to improve memory bandwidth and energy efficiency. These accelerators are key to the on-device execution of foundational generative AI models enabling near real-time responses across modalities.
+
+[B138] Metal Performance Shaders (MPS), webGPUs, and General Graph Machine Learning (ggML) are key libraries and frameworks (not specialized hardware) that provide high-level APIs that enable efficient utilization of hardware acceleration devices. These technologies are key for democratizing access to AI by allowing developers to integrate models into their applications seamlessly.
+
+## Small foundational models
+
+[B139] Small Language Models (SLMs) are compact architectures designed to achieve competitive performance in natural language processing while requiring significantly less computational and memory overhead compared to their larger counterparts. Models such as the Microsoft Phi 35 series of models represent a significant advancement in terms of performance, despite smaller compute and data budgets. The key to SLMs is a high-quality pretraining dataset carefully curated rather than using raw internet-scale datasets. The researchers combined this high-quality dataset with synthetically generated datasets (such as TinyStories 36), which were also carefully and repeatedly filtered to ensure the model only learns from material that explains concepts very well.
+
+[B140] SLMs are not aimed at replacing LLMs or foundational models but are focused on providing similar performance in constrained environments (such as edge devices, mobile phones, etc.) by being more task-focused than general capabilities.
+
+## Summary
+
+[B141] In this chapter, we covered the whole gamut of optimization techniques, primarily aimed at LLMs but generalizable to other foundational models and domains as well. The chapter was organized by the lifecycle of an LLM and different optimizations at each stage. We started off by covering improvements that can be achieved in the pre-training stage through data efficiencies and architectural improvements. We then covered optimization techniques related to the fine-tuning stage. Particularly, we talked about PEFT techniques like prompt tuning and reparameterization. The final category of improvements we covered was for the inference stage. Throughout the chapter, we also covered a number of worked-out examples to better understand the techniques.
+
+[B142] We closed the chapter by covering emerging trends and research areas where we briefly touched upon alternate architectures, specialized hardware, and frameworks, as well as the emergence of task-specific small language models.
+
+[B143] This was a surprisingly long chapter covering a lot of advancement for a domain that is evolving at breakneck speed. Kudos to you for going through this. There’s a good chance that by the time you reach the end, a lot more improvements will have come up while the existing ones will have matured. The key message, however, is the fact that a number of these improvements are a result of a careful understanding of the internals along with good know-how of techniques from every other field and tricks from the past. Having an understanding of the techniques covered here should give you a good foundation to leverage them in your space as well as give you pointers to explore further to bring even more improvements. In the next chapter we will continue this discussion by covering even more advancements related to text generation, RLHF, model distillation, and so on. We will also briefly address topics like hallucination detection, agents, and more. Buckle up!
+
+## References
+
+[B144] - A. Radford, J. Wu, D. Amodei, D. Amodei, J. Clark, M. Brundage, and I. Sutskever, “ Better language models and their implications,” 2019. https://openai.com/index/better-language-models/.
+
+[B145] - J. Vincent, “ OpenAI has published the text-generating AI it said was too dangerous to share,” 2019. https://www.theverge.com/2019/11/7/20953040/openai-text-generation-ai-gpt-2-full-model-release-1-5b-parameters.
+
+[B146] - T. B. Brown, B. Mann, N. Ryder, M. Subbiah, J. Kaplan, P. Dhariwal, A. Neelakantan, P. Shyam, G. Sastry, and A. Askell, “ Language Models are Few-Shot Learners,” 2020. https://arxiv.org/abs/2005.14165.
+
+[B147] - A. Chowdhery, S. Narang, J. Devlin, M. Bosma, G. Mishra, A. Roberts, P. Barham, H. W. Chung, C. Sutton, S. Gehrmann, P. Schuh, K. Shi, S. Tsvyashchenko, J. Maynez, and A. Rao, “ PaLM: Scaling Language Modeling with Pathways,” 2022. https://arxiv.org/abs/2204.02311.
+
+[B148] - “ Power consumption when training artificial intelligence (AI) based large language models (LLMs) in 2023,” Statista, 2023. https://www.statista.com/statistics/1384401/energy-use-when-training-llm-models/.
+
+[B149] - “How Much Energy Do LLMs Consume? Unveiling the Power Behind AI,” adasci, 2024. https://adasci.org/how-much-energy-do-llms-consume-unveiling-the-power-behind-ai/.
+
+[B150] - Deedy, X.com, 2023. https://x.com/deedydas/status/1629312480165109760.
+
+[B151] - J. Kaplan, S. McCandlish, T. Henighan, T. B. Brown, B. Chess, R. Child, S. Gray, A. Radford, J. Wu, and D. Amodei, “ Scaling Laws for Neural Language Models,” 2020. https://arxiv.org/pdf/2001.08361.
+
+[B152] - J. Hoffmann, S. Borgeaud, and A. Mensch, “ Training Compute-Optimal Large Language Models,” 2022. https://arxiv.org/pdf/2203.15556.
+
+[B153] - A. Askell, Y. Bai, A. Chen, D. Drain, D. Ganguli, T. Henighan, A. Jones, N. Joseph, B. Mann, N. DasSarma, N. Elhage, Z. Hatfield-Dodds, D. Hernandez, J. Kernion, K. Ndousse, C. Olsson, D. Amodei, and T. Bro, “ Scaling Laws and Interpretability of Learning from Repeated Data,” Anthropic, 2022. https://www.anthropic.com/research/scaling-laws-and-interpretability-of-learning-from-repeated-data.
+
+[B154] - K. Lee, D. Ippolito, A. Nystrom, C. Zhang, D. Eck, C. Callison-Burch, and N. Carlini, “ Deduplicating Training Data Makes Language Models Better,” 2022. https://www.semanticscholar.org/paper/Deduplicating-Training-Data-Makes-Language-Models-Lee-Ippolito/4566c0d22ebf3c31180066ab23b6c445aeec78d5.
+
+[B155] - P. Nakkiran, G. Kaplun, Y. Bansal, T. Yang, B. Barak, and I. Sutskever, “ Deep double descent: where bigger models and more data hurt,” 2021. https://iopscience.iop.org/article/10.1088/1742-5468/ac3a74#jstatac3a74afn1.
+
+[B156] - H. Wang, S. Ma, L. Dong, S. Huang, H. Wang, L. Ma, F. Yang, R. Wang, Y. Wu, and F. Wei, “ BitNet: Scaling 1-bit Transformers for Large Language Models,” 2023. https://arxiv.org/pdf/2310.11453.
+
+[B157] - S. Ma, H. Wang, L. Ma, L. Wang, S. H. Wenhui Wang, L. Dong, R. Wang, J. Xue, and F. Wei, “ The Era of 1-bit LLMs: All Large Language Models are in 1.58 Bits,” 2024. https://arxiv.org/abs/2402.17764.
+
+[B158] - Y. Tay, M. Dehghani, D. Bahri, and D. Metzler, “ Efficient Transformers: A Survey,” 2022. https://arxiv.org/abs/2009.06732.
+
+[B159] - “ Generating Long Sequences with Sparse Transformers,” 2019. https://arxiv.org/abs/1904.10509.
+
+[B160] - “ Longformer: The Long-Document Transformer,” 2020. https://arxiv.org/abs/2004.05150.
+
+[B161] - M. Zaheer, G. Guruganesh, A. Dubey, J. Ainslie, C. Alberti, S. Ontanon, P. Pham, A. Ravula, Q. Wang, L. Yang, and A. Ahmed, “ Big Bird: Transformers for Longer Sequences,” 2020. https://arxiv.org/abs/2007.14062.
+
+[B162] - T. Dao, D. Y. Fu, S. Ermon, A. Rudra, and C. Ré, “ FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness,” 2022. https://arxiv.org/abs/2205.14135.
+
+[B163] - S. Wang, B. Z. Li, M. Khabsa, H. Fang, and H. Ma, “ Linformer: Self-Attention with Linear Complexity,” 2020. https://arxiv.org/abs/2006.04768.
+
+[B164] - N. Kitaev, Ł. Kaiser, and A. Levskaya, “ Reformer: The Efficient Transformer,” 2020. https://arxiv.org/abs/2001.04451.
+
+[B165] - W. Fedus, B. Zoph, and N. Shazeer, “ Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity,” 2021. https://arxiv.org/abs/2101.03961.
+
+[B166] - “ Mixtral of Experts,” 2024. https://arxiv.org/abs/2401.04088.
+
+[B167] - G. Team, “ Gemini 1.5: Unlocking multimodal understanding across millions of tokens of context,” Google, 2024. https://arxiv.org/abs/2403.05530v2.
+
+[B168] - D. Sarkar, R. Bali, and T. Ghosh, “ Chapter 4: Transfer Learning Fundamentals,” in Hands-On Transfer Learning with Python: Implement advanced deep learning and neural network models using TensorFlow and Keras., Packt Publishing Ltd, 2018, pp. 155-169.
+
+[B169] - X. L. Li and P. Liang, “ Prefix-Tuning: Optimizing Continuous Prompts for Generation,” 2021. https://arxiv.org/abs/2101.00190.
+
+[B170] - X. Liu, Y. Zheng, Z. Du, M. Ding, Y. Qian, Z. Yang, and J. Tang, “ GPT Understands, Too,” 2021. https://arxiv.org/abs/2103.10385.
+
+[B171] - Z. Wang, R. Panda, L. Karlinsky, R. Feris, H. Sun, and Y. Kim, “ Multitask Prompt Tuning Enables Parameter-Efficient Transfer Learning,” 2023. https://arxiv.org/abs/2303.02861.
+
+[B172] - E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen, “ LoRA: Low-Rank Adaptation of Large Language Models,” 2021. https://arxiv.org/abs/2106.09685.
+
+[B173] - OpenAI, “ Techniques for training large neural networks,” OpenAI, 2022. https://openai.com/index/techniques-for-training-large-neural-networks/.
+
+[B174] - R. Pope, S. Douglas, A. Chowdhery, J. Devlin, J. Bradbury, A. Levskaya, J. Heek, K. Xiao, S. Agrawal, and J. Dean, “ Efficiently Scaling Transformer Inference,” 2022. https://arxiv.org/abs/2211.05102.
+
+[B175] - A. Gu and T. Dao, “ Mamba: Linear-Time Sequence Modeling with Selective State Spaces,” https://arxiv.org/pdf/2312.00752.
+
+[B176] - “ Mamba Slides,” https://aquastripe.github.io/slides/2024/mamba/#1.
+
+[B177] - P. Bo, “ RWKV Language Model,” Zenodo, 2021. https://www.rwkv.com/.
+
+[B178] - “ Phi-3 Technical Report: A Highly Capable Language Model Locally on Your Phone,” 2024. https://arxiv.org/abs/2404.14219.
+
+[B179] - R. Eldan and Y. Li, “ TinyStories: How Small Can Language Models Be and Still Speak Coherent English?,” 2023. https://arxiv.org/abs/2305.07759.

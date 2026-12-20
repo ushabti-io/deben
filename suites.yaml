@@ -1,0 +1,28 @@
+# Which suite runs on which models and engines. tiers: from models.yaml. roles: chat or decision.
+suites:
+  speed:
+    tiers: [A, C-small]
+    roles: [chat]
+    engines: [llama.cpp, mlx-lm, splash, omlx, unsloth-studio, lmstudio]
+    runner: "suites/local-llm/bench.py and spec.py (legacy, unchanged)"
+  knowledge:
+    tiers: [A, C-small]
+    roles: [chat]
+    engines: [fastest]
+    runner: "suites/local-llm/decide.py (MMLU-Pro + RACE, 200 items)"
+  usecase:
+    tiers: [A]
+    roles: [chat]
+    engines: [fastest]
+    runner: "suites/usecase/harness/run.py (90 tasks)"
+  code_review:
+    tiers: [A]
+    roles: [chat]
+    engines: [fastest]
+    runner: "suites/code_review/eval_harness.py"
+  systemone:
+    tiers: [C-decision]
+    roles: [decision]
+    engines: [systemone-gateway]
+    runner: "suites/systemone/run.py -> systemone-gateway bench --set <items>"
+# "fastest" = the engine + config that won the speed suite for that build (pg picks it from results once speed has run).

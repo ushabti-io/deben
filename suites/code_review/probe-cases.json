@@ -1,0 +1,81 @@
+[
+ {
+  "id": "ffxiv-live-map#27@86c17bcc62",
+  "github": "EDKarlsson/ffxiv-live-map",
+  "repo": "~/git/github/ffxiv/ffxiv-live-map",
+  "pr": 27,
+  "title": "feat(ui): settings menu + persist configuration between sessions (#12)",
+  "merged": true,
+  "base": "93ac9afbb8ac2cd3ca138d6e30f2126dbfe438ec",
+  "head": "86c17bcc6277cad8decdf3c1c7d22ac2ea6d735d",
+  "expected": [
+   {
+    "file": "public/src/features/settings-menu.js",
+    "line": 25,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nThe checkbox state for `followToggle` is not updated when restoring the persisted setting on initialization. This causes the UI checkbox to remain checked (the HTML default) even if the restored setting is `false`. We should explicitly set `followToggle.checked` to match the restored setting.\n\n```suggestion\n\t// Follow: restore the persisted default into live state (+ checkbox) via\n\t// setFollow, then persist on change.\n\tconst follow = $(\"followToggle\");\n\tfollow.checked = getSetting(\"follow\", true);\n\tsetFollow(follow.checked);\n\tfollow.onchange = () => { setFollow(follow.checked); setSetting(\"follow\", follow.checked); };\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/27#discussion_r3410424767",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "public/src/features/settings-menu.js",
+    "line": 40,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nWhen resetting all settings, the `followToggle` checkbox is not updated to its default value in the UI, even though `setFollow` is called. We should explicitly update `follow.checked` to keep the UI in sync.\n\n```javascript\n\t$(\"settingsReset\").onclick = () => {\n\t\tresetSettings();                        // clear the namespaced store\u2026\n\t\tkeep.checked = getSetting(\"keepZoom\", true);  // \u2026then re-apply defaults to the live UI\n\t\tfollow.checked = getSetting(\"follow\", true);\n\t\tsetFollow(follow.checked);\n\t\tresetSizes();                           // clears iconSizes + re-applies + rebuilds the panel\n\t};\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/27#discussion_r3410424771",
+    "valid": false,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "public/src/core/settings.js",
+    "line": 11,
+    "author": "Copilot",
+    "description": "`cache` assumes the parsed `flm:settings` value is a plain object. If localStorage is corrupted (e.g. it contains a JSON string/number/array), `setSetting()` will throw when trying to assign `cache[key]`, and the app can fail during boot/migration. Coerce non-object parsed values back to `{}`.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/27#discussion_r3410425288",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "public/src/features/icon-sizes.js",
+    "line": 22,
+    "author": "Copilot",
+    "description": "`iconSizes` is assumed to be a mutable object, but `getSetting(\"iconSizes\")` can legally return any JSON type if localStorage is corrupted. If it returns a primitive/array, `iconSizes[k] = \u2026` in the slider handler will throw. Validate the loaded value and fall back to `{}` when it isn\u2019t a plain object.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/27#discussion_r3410425291",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "public/src/features/settings-menu.js",
+    "line": 13,
+    "author": "Copilot",
+    "description": "The modal sets `aria-modal=\"true\"`/`role=\"dialog\"` but doesn\u2019t move focus into the dialog on open or restore it on close, which makes keyboard/screen-reader use unreliable (focus can remain behind the modal). At minimum, focus the close button when opening and return focus to the gear button when closing.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/27#discussion_r3410425295",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "public/src/features/settings-menu.js",
+    "line": 31,
+    "author": "Copilot",
+    "description": "The global Escape handler closes settings even when the dialog is not open. Once focus management is added (and as more overlays are introduced), this can steal focus / interfere with other Escape semantics. Only close when the settings modal is currently shown.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/27#discussion_r3410425306",
+    "valid": false,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   }
+  ],
+  "head_of_pr": "16cbe4381a5dad0e047ad8d7bb51121f5000ff1e"
+ }
+]

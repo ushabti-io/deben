@@ -1,0 +1,27 @@
+# LAN ingress — no oauth2-proxy. Atuin's sync API authenticates via its own
+# bearer-token (issued at user registration); fronting it with oauth2 would
+# break the `atuin sync` client.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: atuin
+  namespace: atuin
+  annotations:
+    cert-manager.io/cluster-issuer: homelab-ca-issuer
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: atuin.192.0.2.201.nip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: atuin
+                port:
+                  number: 8888
+  tls:
+    - secretName: atuin-tls
+      hosts:
+        - atuin.192.0.2.201.nip.io

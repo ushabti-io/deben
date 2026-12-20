@@ -1,0 +1,22 @@
+---
+# Days-until-expiry threshold at which the script will renew. Tailscale itself
+# only allows ACME re-issuance within 7 days of expiry, but it returns the
+# cached cert outside that window, so a 30-day trigger here means "the next
+# weekly tick after we drop under 30 days will renew (cached cert) or no-op".
+pve_tailscale_cert_renew_threshold_days: 30
+
+# Path to the pveproxy cert file. PVE expects PEM at the default location below;
+# only override for unusual deployments.
+pve_tailscale_cert_pveproxy_path: /etc/pve/local/pveproxy-ssl.pem
+
+# node_exporter textfile collector directory. Matches the Debian
+# `prometheus-node-exporter` package default, which is what's installed by
+# ansible/playbooks/pve-node-exporter.yml.
+pve_tailscale_cert_textfile_dir: /var/lib/prometheus/node-exporter
+
+# Set to true to run the script immediately (recovering from expired certs,
+# or re-checking after a Tailscale re-auth). The role also runs it once on
+# first apply, when no metrics file exists yet, so a new node exposes
+# pveproxy_cert_* metrics straight away instead of after its first Monday tick.
+# Default false so re-running the role is otherwise a config-only no-op.
+pve_tailscale_cert_run_now: false

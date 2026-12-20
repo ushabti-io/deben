@@ -1,0 +1,41 @@
+[Unit]
+Description=Renew Tailscale-issued pveproxy SSL certificate
+Documentation=https://example.invalid/homelab-iac/ansible/roles/pve-tailscale-cert/README.md
+After=tailscaled.service pveproxy.service
+Wants=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/renew-pveproxy-cert.sh
+# The role's settings, so the weekly timer and `systemctl start` from the play
+# run with the same values. The play used to pass these only to its own direct
+# invocation of the script, so a changed threshold never reached the timer.
+Environment=RENEW_THRESHOLD_DAYS={{ pve_tailscale_cert_renew_threshold_days }}
+Environment=CERT_PATH={{ pve_tailscale_cert_pveproxy_path }}
+Environment=TEXTFILE_DIR={{ pve_tailscale_cert_textfile_dir }}
+# The script polls for up to TS_RENEW_WAIT_SECONDS waiting for tailscaled's
+# ASYNC renewal to land before it will install anything (see the script header).
+# Set it here so the unit and the script cannot drift apart, and keep
+# TimeoutStartSec comfortably above it: if systemd kills the service mid-poll the
+# script never reaches its failure path, never writes
+# pveproxy_cert_renew_status=1, and the silent-stale-cert bug this fix exists to
+# prevent comes straight back.
+Environment=TS_RENEW_WAIT_SECONDS=180
+# Each `tailscale cert` call is bounded too, so a hung tailscaled becomes an
+# ordinary failure (status=1) instead of running into TimeoutStartSec. The
+# script also traps SIGTERM and records a failure if systemd does have to
+# kill it.
+Environment=TS_CERT_TIMEOUT_SECONDS=60
+# 180s poll + one 60s cert call + pvenode cert set/restart, with headroom.
+TimeoutStartSec=300
+# Tighter sandboxing: the script only needs to read /etc/pve, write /etc/pve/local,
+# write the textfile directory, and exec tailscale + pvenode.
+# /run/lock: pvenode cert set takes /var/lock/pve-certs.lock (symlink into
+# /run/lock), which ProtectSystem=strict mounts read-only. Without this the
+# renewal path fails with "can't lock file ... Read-only file system" while
+# the threshold-check no-op path keeps succeeding (first seen on node-5,
+# the first node to age into the renewal window under the systemd unit).
+ProtectSystem=strict
+ReadWritePaths=/etc/pve {{ pve_tailscale_cert_textfile_dir }} /tmp /run/lock
+PrivateTmp=true
+NoNewPrivileges=true

@@ -1,0 +1,499 @@
+[
+ {
+  "id": "dotfiles#15@b15850fccb",
+  "github": "EDKarlsson/dotfiles",
+  "repo": "~/.dotfiles",
+  "pr": 15,
+  "title": "feat(clean-fork): reproducible work-safe copy pipeline",
+  "merged": true,
+  "base": "318d0bb1e41a27a57392c94297380957229a266c",
+  "head": "b15850fccbdb788d4043f4bfb56bdd67926da0ec",
+  "expected": [
+   {
+    "file": "scripts/clean-fork/build-clean-copy.sh",
+    "line": 45,
+    "author": "gemini-code-assist[bot]",
+    "description": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nIf the `--dest` argument is passed with a trailing slash (e.g., `~/dotfiles-clean/` or `/Users/username/`), the `case` statement guard will fail to match `$HOME` (since `/Users/username/` != `/Users/username`). This bypasses the safety check, and the subsequent `rm -rf \"$DEST\"` command will catastrophically delete the user's entire home directory. Normalizing `$DEST` by stripping trailing slashes before running the guards prevents this bypass.\n\n```suggestion\nwhile [[ \"$DEST\" == */ && \"$DEST\" != \"/\" ]]; do\n  DEST=\"${DEST%/}\"\ndone\n\ncase \"$DEST\" in\n  \"\" | \"/\" | \"$HOME\" ) echo \"refusing unsafe dest: '$DEST'\" >&2; exit 2 ;;\nesac\n```",
+    "url": "https://github.com/EDKarlsson/dotfiles/pull/15#discussion_r3560206947",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "scripts/clean-fork/add-license-headers.sh",
+    "line": 94,
+    "author": "gemini-code-assist[bot]",
+    "description": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nThere are two issues here:\n1. If a script has exactly one line and no trailing newline (e.g., a single-line shebang script), `read` will return a non-zero exit code upon reaching EOF. The `|| first=\"\"` fallback will then overwrite the successfully read shebang with an empty string. This causes the script to think there is no shebang, prepending the license header at the very top and pushing the shebang to the second line, which breaks the script's execution.\n2. If `header.txt` does not end with a trailing newline, the `while read` loop will silently skip the last line of the header.\n\nUsing `sed` to prepend the comment prefix is much faster, more robust, and avoids both of these issues entirely.\n\n```shell\nstamp() {\n  local f=\"$1\" prefix=\"$2\" first=\"\" tmp\n  tmp=\"$(mktemp \"$TMP_DIR/stamp.XXXXXX\")\"\n  IFS= read -r first < \"$f\" || true\n  {\n    if [[ \"$first\" == '#!'* ]]; then\n      printf '%s\\n' \"$first\"\n      sed \"s|^|${prefix} |\" \"$HEADER_FILE\"\n      printf '\\n'\n      tail -n +2 \"$f\"\n    else\n      sed \"s|^|${prefix} |\" \"$HEADER_FILE\"\n      printf '\\n'\n      cat \"$f\"\n    fi\n  } > \"$tmp\"\n  # Write back through the original file so its mode/owner/inode survive.\n  # `mv` from a mktemp file would replace it with restrictive 0600 perms and\n  # strip the executable bit off scripts.\n  cat \"$tmp\" > \"$f\"\n  rm -f \"$tmp\"\n}\n```",
+    "url": "https://github.com/EDKarlsson/dotfiles/pull/15#discussion_r3560206956",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "scripts/clean-fork/add-license-headers.sh",
+    "line": 56,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nIf an extensionless executable script has exactly one line and no trailing newline, `read` will return a non-zero exit code upon reaching EOF. This causes the `if` condition to fail, and the script will be skipped and not stamped. Checking if `first` is non-empty even when `read` returns non-zero fixes this.\n\n```suggestion\n  if { IFS= read -r first < \"$f\" || [[ -n \"$first\" ]]; } 2>/dev/null && [[ \"$first\" == '#!'* ]]; then\n    [[ \"$first\" == *node* ]] && echo \"//\" || echo \"#\"\n    return 0\n  fi\n```",
+    "url": "https://github.com/EDKarlsson/dotfiles/pull/15#discussion_r3560206961",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "scripts/clean-fork/build-clean-copy.sh",
+    "line": 59,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nOn some systems or legacy environments, `tar` without `-f -` defaults to a tape drive or fails. Explicitly specifying `-f -` ensures it always reads from standard input.\n\n```suggestion\ngit -C \"$SOURCE\" archive --format=tar HEAD | tar -xf - -C \"$DEST\"\n```",
+    "url": "https://github.com/EDKarlsson/dotfiles/pull/15#discussion_r3560206963",
+    "valid": false,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "scripts/clean-fork/build-clean-copy.sh",
+    "line": 73,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nIf `exclude.txt` does not end with a trailing newline, the `while read` loop will silently skip the last line of the file. Adding `|| [[ -n \"$line\" ]]` ensures the last line is processed correctly.\n\n```suggestion\n  while IFS= read -r line || [[ -n \"$line\" ]]; do\n    line=\"${line%%#*}\"                          # strip trailing comment\n    line=\"${line#\"${line%%[![:space:]]*}\"}\"     # trim leading whitespace\n    line=\"${line%\"${line##*[![:space:]]}\"}\"     # trim trailing whitespace\n    [[ -z \"$line\" ]] && continue\n    if [[ -e \"$DEST/$line\" ]]; then\n      rm -rf \"${DEST:?}/$line\"\n      echo \"removed: $line\"\n    fi\n  done < \"$EXCLUDE_FILE\"\n```",
+    "url": "https://github.com/EDKarlsson/dotfiles/pull/15#discussion_r3560206969",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   }
+  ],
+  "head_of_pr": "46988e4415d8bff464adf4cbe7af3bb1e0a05a8d"
+ },
+ {
+  "id": "ffxiv-live-map#10@b2fc3dda61",
+  "github": "EDKarlsson/ffxiv-live-map",
+  "repo": "~/git/github/ffxiv/ffxiv-live-map",
+  "pr": 10,
+  "title": "feat(browse): browse mode \u2014 no-capture default, capture toggle, game monitor, manual position",
+  "merged": true,
+  "base": "3890031784008a7c622df0b1685d73876c313721",
+  "head": "b2fc3dda61f3a5e49c64e7a1ecd1f41fb0ddc757",
+  "expected": [
+   {
+    "file": "src/capture.mjs",
+    "line": 41,
+    "author": "gemini-code-assist[bot]",
+    "description": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nKeeping track of the reconnect timer is crucial to prevent memory leaks and multiple concurrent connection attempts. If `disableCapture()` is called while a reconnect is scheduled, the timer is never cleared, which can cause the old `retry` function to run and call `ci.start()` on a newly created `ci` instance later. We can also completely eliminate the fragile `intentionalStop` state variable by clearing the timer and removing listeners before stopping.\n\n```suggestion\nlet ci = null;\nlet reconnecting = false;\nlet reconnectTimer = null;\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898705",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/capture.mjs",
+    "line": 85,
+    "author": "gemini-code-assist[bot]",
+    "description": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nUpdate `scheduleReconnect` to use the `reconnectTimer` variable and remove the dependency on `intentionalStop`.\n\n```javascript\nfunction scheduleReconnect() {\n\tsetCaptureMode(\"connecting\");\n\tif (reconnecting) return;\n\treconnecting = true;\n\tlet attempt = 0;\n\tconst retry = async () => {\n\t\treconnectTimer = null;\n\t\tif (!ci) { reconnecting = false; return; } // disabled while waiting\n\t\tattempt++;\n\t\ttry {\n\t\t\tawait ci.start();\n\t\t\treconnecting = false;\n\t\t\tsetCaptureMode(\"live\");\n\t\t\tconsole.log(`[pcap] connected (attempt ${attempt}).`);\n\t\t} catch (err) {\n\t\t\tconst delay = Math.min(2000 * attempt, 10000);\n\t\t\tif (attempt === 1 || attempt % 10 === 0)\n\t\t\t\tconsole.error(`[pcap] connect attempt ${attempt} failed (${err.message ?? err}) \u2014 retrying every ${delay / 1000}s`);\n\t\t\treconnectTimer = setTimeout(retry, delay);\n\t\t}\n\t};\n\treconnectTimer = setTimeout(retry, 2000);\n}\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898706",
+    "valid": false,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/capture.mjs",
+    "line": 171,
+    "author": "gemini-code-assist[bot]",
+    "description": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nUpdate `enableCapture` and `disableCapture` to properly clear the `reconnectTimer` and remove listeners before stopping, making the state machine much more robust and removing the need for `intentionalStop`.\n\n```javascript\n// Start capturing (idempotent). Builds the CaptureInterface; its 'ready' handler\n// performs the actual connect. No-op if already capturing.\nexport function enableCapture() {\n\tif (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }\n\tif (ci) return ci;\n\tsetCaptureMode(\"connecting\");\n\tci = buildCi();\n\twire();\n\treturn ci;\n}\n\n// Stop capturing and return to browse mode (idempotent). Clears any active\n// reconnect timer, detaches all listeners, and stops the interface.\nexport async function disableCapture() {\n\tif (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }\n\tif (!ci) { setCaptureMode(\"browse\"); return; }\n\tconst old = ci;\n\tci = null;\n\treconnecting = false;\n\told.removeAllListeners();\n\ttry { await old.stop(); } catch (e) { console.warn(\"[pcap] stop failed:\", e?.message ?? e); }\n\tsetCaptureMode(\"browse\");\n}\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898707",
+    "valid": false,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/capture.mjs",
+    "line": 122,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nInstead of relying on the global `intentionalStop` flag to prevent stale warnings after a manual stop, we can capture the current `ci` instance in a local variable and check if it is still the active instance when the timeout fires.\n\n```javascript\n\tci.on(\"ready\", async () => {\n\t\tif (!ci) return; // disabled between construction and ready\n\t\tconst instance = ci;\n\t\tconsole.log(\"[pcap] opcodes/constants loaded, connecting to bridge...\");\n\t\tsetTimeout(() => {\n\t\t\tif (ci === instance && state.capture !== \"live\") {\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898708",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/game-monitor.mjs",
+    "line": 21,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nIf the daemon is started with `--game-process ffxiv_dx11.exe`, `pgrep -f` will match the daemon's own command line, causing it to falsely detect the game as running. We should filter out the daemon's own PID (`process.pid`) from the `pgrep` output to prevent this self-matching.\n\n```javascript\nfunction gameRunning() {\n\treturn new Promise((resolve) => {\n\t\t// execFile (no shell) avoids any interpretation of GAME_PROCESS. `pgrep -f`\n\t\t// matches the full command line; exit 0 with output = running, anything\n\t\t// else (no match, or pgrep absent) = not running.\n\t\texecFile(\"pgrep\", [\"-f\", GAME_PROCESS], (err, stdout) => {\n\t\t\tif (err) { resolve(false); return; }\n\t\t\tconst pids = stdout.trim().split(/\\s+/).map(Number).filter(pid => !isNaN(pid) && pid !== process.pid);\n\t\t\tresolve(pids.length > 0);\n\t\t});\n\t});\n}\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898709",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/game-monitor.mjs",
+    "line": 34,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nSince `poll()` is asynchronous and executes every 4 seconds, a slow execution of `gameRunning()` could cause multiple polls to overlap, leading to race conditions on the `present` state variable. We should use a guard flag to prevent concurrent executions.\n\n```javascript\nlet isPolling = false;\nasync function poll() {\n\tif (isPolling) return;\n\tisPolling = true;\n\ttry {\n\t\tconst now = await gameRunning();\n\t\tif (now === present) return; // only act on transitions\n\t\tpresent = now;\n\t\tif (now) {\n\t\t\tconsole.log(`[monitor] ${GAME_PROCESS} detected \u2014 attaching capture.`);\n\t\t\tenableCapture();\n\t\t} else {\n\t\t\tconsole.log(`[monitor] ${GAME_PROCESS} not running \u2014 browse mode.`);\n\t\t\tdisableCapture();\n\t\t}\n\t} finally {\n\t\tisPolling = false;\n\t}\n}\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898712",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "electron/main.cjs",
+    "line": 125,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nSince `syncBridgeToGame()` is asynchronous, concurrent executions could overlap and cause multiple bridges to be spawned or stopped. We should guard against concurrent runs.\n\n```\nlet isSyncing = false;\nasync function syncBridgeToGame() {\n\tif (isSyncing) return;\n\tisSyncing = true;\n\ttry {\n\t\tconst running = await gameRunning();\n\t\tif (running && !bridge && !(await tcpListening(BRIDGE_PORT))) {\n\t\t\tconsole.log(\"[app] FFXIV detected \u2014 starting the Deucalion bridge.\");\n\t\t\tstartBridge();\n\t\t} else if (!running && bridge) {\n\t\t\tconsole.log(\"[app] FFXIV not running \u2014 stopping the bridge (browse mode).\");\n\t\t\tstopBridge();\n\t\t}\n\t} finally {\n\t\tisSyncing = false;\n\t}\n}\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898714",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "electron/main.cjs",
+    "line": 111,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nIf the bridge failed to spawn or has already exited, `bridge.pid` might be undefined. Calling `process.kill(-bridge.pid)` with an undefined/NaN value will throw a TypeError and crash the Electron main process. We should defensively check that `bridge.pid` is a number before calling `process.kill`.\n\n```\nfunction stopBridge() {\n\tif (!bridge) return;\n\ttry {\n\t\tif (process.platform === \"darwin\" && typeof bridge.pid === \"number\") {\n\t\t\tprocess.kill(-bridge.pid, \"SIGTERM\"); // whole group (bash + wine)\n\t\t} else {\n\t\t\tbridge.kill();\n\t\t}\n\t} catch { /* already gone */ }\n\tbridge = null;\n}\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898715",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "public/src/features/capture-toggle.js",
+    "line": 51,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nIf the `/capture` POST request fails, the button remains disabled or enabled but with the temporary text 'Connecting\u2026' or 'Stopping\u2026'. We should store the previous text and restore it in the `catch` block to keep the UI consistent.\n\n```javascript\n\tbtn.onclick = async () => {\n\t\tif (pending) return;\n\t\tconst turnOn = btn.dataset.on !== \"1\"; // off (or unknown) -> turn on\n\t\tconst oldText = btn.textContent;\n\t\tpending = true;\n\t\tbtn.disabled = true;\n\t\tbtn.textContent = turnOn ? \"Connecting\u2026\" : \"Stopping\u2026\";\n\t\ttry {\n\t\t\tawait fetch(\"/capture\", {\n\t\t\t\tmethod: \"POST\",\n\t\t\t\theaders: { \"Content-Type\": \"application/json\" },\n\t\t\t\tbody: JSON.stringify({ on: turnOn }),\n\t\t\t});\n\t\t\t// Intentionally don't update the label here \u2014 the daemon's WebSocket\n\t\t\t// broadcast drives renderCaptureMode() with the authoritative mode.\n\t\t} catch (e) {\n\t\t\tconsole.error(\"capture toggle failed:\", e);\n\t\t\tpending = false;\n\t\t\tbtn.disabled = false;\n\t\t\tbtn.textContent = oldText;\n\t\t}\n\t};\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408898717",
+    "valid": false,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/game-monitor.mjs",
+    "line": 33,
+    "author": "Copilot",
+    "description": "disableCapture() is async, but poll() doesn't await it. If the game process flaps (or the monitor interval fires again) while disableCapture is still running, a subsequent enableCapture() can be followed by disableCapture() finishing late and flipping the daemon back to browse mode.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408899387",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/capture.mjs",
+    "line": 170,
+    "author": "Copilot",
+    "description": "disableCapture() unconditionally calls setCaptureMode(\"browse\") at the end. If capture is re-enabled while disableCapture() is still awaiting old.stop(), this late setCaptureMode(\"browse\") can clobber the newer \"connecting\"/\"live\" mode.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408899392",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "src/router.mjs",
+    "line": 218,
+    "author": "Copilot",
+    "description": "POST /capture accepts any body shape; because readBody() resolves {} on empty/invalid JSON, a malformed request currently gets treated as `{on: undefined}` and will disable capture. This endpoint should validate that `on` is a boolean and return 400 otherwise.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408899396",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "public/src/features/capture-toggle.js",
+    "line": 43,
+    "author": "Copilot",
+    "description": "fetch() only throws on network errors; non-2xx responses still resolve. If POST /capture returns 4xx/5xx, the button will stay disabled (pending=true) because no WebSocket mode update will arrive and the catch block won't run. Check res.ok and treat failures as errors so the UI can recover.",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/10#discussion_r3408899404",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   }
+  ],
+  "head_of_pr": "7a9f4fa89e81018acdf023909aedb4397a2ea71d"
+ },
+ {
+  "id": "homelab-iac#550@931c96fcdc",
+  "github": "EDKarlsson/homelab-iac",
+  "repo": "~/git/valhalla/homelab-iac",
+  "pr": 550,
+  "title": "docs(reference): knowledge capture, seventeen memory findings into docs/reference",
+  "merged": true,
+  "base": "99c87bd2d9de59b162af17777aaf0b753921047f",
+  "head": "931c96fcdc4d8544d913a7e973c572938f1f347c",
+  "expected": [
+   {
+    "file": "docs/runbooks/game-server-palworld.md",
+    "line": 25,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Escape the version placeholder in the backup command**\n\nWhen this command is copied literally, Bash interprets `<version>` as input/output redirection rather than as a placeholder; reproducing it results in `version: No such file or directory`, so `tar` never creates the pre-upgrade archive. Use a concrete version or a shell variable such as `${VERSION}` so the documented routine bump cannot proceed without its claimed rollback copy.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972327685",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Confirmed, fixed in d9066fb: quoted the placeholder (`-pre-\"<version>\".tar.gz`) and noted why bash breaks on it unquoted."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "docs/reference/project_stash-minor-version-upgrade.md",
+    "line": 32,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Take a consistent SQLite backup before upgrading**\n\nWhen Stash is still running at step 1, this `cp` only copies the main database file\u2014not the `-shm` and `-wal` siblings mentioned in the prose\u2014and a filesystem copy of a live WAL-mode SQLite database is not a consistent snapshot. A checksum of that single file does not protect against uncheckpointed or concurrent writes, so the documented rollback may lose recent state or fail; stop the pod first or use SQLite's online backup mechanism/a storage snapshot.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972327692",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Confirmed, fixed in d9066fb and refined in 12288b5/0eac474: the cp now actually copies all three files, and the procedure quiesces the pod first (matching docs/runbooks/stash-relocate-off-node-2.md) rather than relying on the checksum for consistency."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "docs/reference/worktree-merge-cleanup.md",
+    "line": 22,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Remove the worktree before deleting its branch**\n\nWhen the PR branch remains checked out in its worktree at step 1, invoking the merge from the primary checkout does not make that branch locally deletable. The installed `gh pr merge --help` defines `--delete-branch` as \u201cDelete the local and remote branch after merge,\u201d but Git refuses to delete a branch checked out in any worktree, so this sequence still reports a local-deletion failure; moreover, after a squash merge, the later `git branch -d` can reject the branch because its original commits are not ancestors of `main`. Merge without local deletion, remove the worktree, and then force-delete the confirmed-merged local branch.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972327700",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Confirmed, fixed in d9066fb: reordered to remove the worktree before merging, and swapped the fallback branch delete from -d to -D since a squash merge breaks -d's ancestry check. Verified both failure modes directly against git in a scratch repo before writing the fix."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "docs/reference/feedback_bot-reviews-can-land-after-first-check.md",
+    "line": 25,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Poll beyond the documented Codex review delay**\n\nFor the Codex timing described immediately above\u2014about five minutes after CI\u2014a poll that stops after four minutes can still finish before the review arrives. The immediate final re-read does not close that timing gap, recreating the missed-review failure this procedure is meant to prevent; poll for at least the maximum observed delay plus a buffer or until a defined quiet period has elapsed.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972327708",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Confirmed, and confirmed empirically: this review's own Codex comments landed at ~4.5-5 minutes after CI. Widened the budgeted wait to six minutes in d9066fb."
+    ],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   },
+   {
+    "file": "docs/reference/feedback_1password-agent-remote-session.md",
+    "line": 91,
+    "author": "Copilot",
+    "description": "`git config --get user.signingkey` emits the configured path for the fallback above, but piping that text to `ssh-keygen -lf /dev/stdin` asks `ssh-keygen` to parse the pathname as key material. The check therefore fails instead of comparing fingerprints; resolve the configured path and pass it as the filename, including tilde expansion.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972362247",
+    "valid": false,
+    "replies": [
+     "EDKarlsson: Checked against this machine's actual git config: user.signingkey holds inline SSH public-key material here, not a path, so piping it into `ssh-keygen -lf /dev/stdin` is correct and I confirmed it reproduces the same fingerprint as the .pub file. Tried the suggested fix (resolving it as a path) and "
+    ],
+    "file_changed_later": true,
+    "hint": "likely noise"
+   },
+   {
+    "file": "docs/reference/postgresql-ha.md",
+    "line": 681,
+    "author": "Copilot",
+    "description": "This section is stale: it says the `postgres-ha-health` generator is still interpolating live credentials and has not been patched, while the resolution of #530 records that the current in-repo path no longer sets `PGPASSWORD=` or `PG_PASS=` and the leaked values are dead. Keep the historical cause, but distinguish it from the current status so operators do not chase an unverified active leak.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972362301",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Confirmed against issue #530 directly. Rewrote the section in 12288b5 to say the root cause appears fixed per that audit, while flagging that the fix was never confirmed as a deliberate patch."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "docs/reference/project_flux-git-ssh-deploy-key.md",
+    "line": 62,
+    "author": "Copilot",
+    "description": "The key-creation example cannot be run literally because `title=<title>` is parsed by the shell as redirection. Replace the placeholder with a quoted title value (or a defined variable) so the documented `gh api` command actually creates the deploy key.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972362340",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Confirmed, same class of bug as the Palworld one. Fixed in 12288b5 (quoted the placeholder)."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "docs/reference/project_pg-hba-narrowing-recipe.md",
+    "line": 44,
+    "author": "Copilot",
+    "description": "Issue #540 explicitly labels the provisioning explanation as a hypothesis: the live `.45` rule was measured, but its origin was not verified. The template proves only that provisioning can create this rule, not that it created this particular surviving entry, so this sentence should remain qualified until that evidence exists.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972362376",
+    "valid": false,
+    "replies": [
+     "EDKarlsson: Checked issue #540 directly: the 'hypothesis' label in the issue body applies to an earlier, superseded theory (a leftover pg-backup CronJob rule). The issue's own follow-up comment, titled 'Correction: this is not drift, it is provisioned,' confirms the .tftpl origin with a direct grep, which is wh"
+    ],
+    "file_changed_later": true,
+    "hint": "likely noise"
+   },
+   {
+    "file": "docs/reference/project_stash-minor-version-upgrade.md",
+    "line": 32,
+    "author": "Copilot",
+    "description": "Copying SQLite's database, `-wal`, and `-shm` files independently while the pod is still running is not a consistent snapshot; matching checksums only proves the copied files match themselves, not that they represent one database state. The existing Stash relocation runbook explicitly quiesces the Deployment before copying. Stop and wait for the pod (or use SQLite's backup API) before taking this pre-migration backup.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972362420",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Confirmed, fixed in 12288b5: the procedure now scales the Deployment to zero and quiesces the pod before copying, matching docs/runbooks/stash-relocate-off-node-2.md's existing convention, instead of relying on a checksum to prove consistency."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "docs/reference/worktree-merge-cleanup.md",
+    "line": 22,
+    "author": "Copilot",
+    "description": "`gh pr merge --delete-branch` still attempts to delete the PR branch while that branch is checked out in `<worktree-path>`, so moving the command to the primary checkout does not fix the branch-lock failure. Merge without local branch deletion, remove the worktree, and only then delete the local/remote branch.",
+    "url": "https://github.com/EDKarlsson/homelab-iac/pull/550#discussion_r3972362454",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Same underlying issue as the Codex finding on this file, already fixed in d9066fb (worktree removed before merge, so the branch is never locked when --delete-branch runs). No further change needed."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   }
+  ],
+  "head_of_pr": "77d9aefbec57232d5b968f0366581257f63e1362"
+ },
+ {
+  "id": "systemone-gateway#31@d6f9eee563",
+  "github": "EDKarlsson/systemone-gateway",
+  "repo": "~/git/ai-workspace/projects/unified-system-one-server",
+  "pr": 31,
+  "title": "Logs view: tail, filter and follow (#16)",
+  "merged": true,
+  "base": "84fe1ace6655a0d448a25d67464c08778d90cfd2",
+  "head": "d6f9eee563cfe0171c40fcb5d159d4174bffd68d",
+  "expected": [
+   {
+    "file": "src/systemone_gateway/admin.py",
+    "line": 226,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange?style=flat)</sub></sub>  Offload log reads from the event loop**\n\nWhen a log is large or contains long stretches without newlines, this synchronous `logview.tail()` call blocks the gateway's event loop, delaying inference requests and health checks while the dashboard polls. `_last_lines()` repeatedly scans and prepends its growing buffer; a local reproduction with a 20 MB newline-free log blocked for approximately 1.8 seconds. Launched upstream logs have no size bound. Run the file-reading work in a worker thread, including the equivalent dashboard partial and streaming reads. AGENTS.md explicitly prohibits blocking calls on the event loop.\n\nAGENTS.md reference: [AGENTS.md:L114-L115](https://github.com/EDKarlsson/systemone-gateway/blob/d6f9eee563cfe0171c40fcb5d159d4174bffd68d/AGENTS.md#L114-L115)\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+    "url": "https://github.com/EDKarlsson/systemone-gateway/pull/31#discussion_r4908431532",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed in 1649631: tail and listing now run in `asyncio.to_thread` from both the admin API and the dashboard partial, `follow` reads in a thread in 64 KB chunks, and `_last_lines` collects chunks in a list (no repeated prepend) and stops at 8 MB per file. Test: `test_tail_bounded_on_newline_free_file"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "src/systemone_gateway/dashboard/__init__.py",
+    "line": 78,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Escape the requested name in the HTML error response**\n\nOpening `/ui/partials/logs?name=%3Ch1%3Einjected%3C%2Fh1%3E` returns the supplied element as HTML rather than escaped text. The filename lookup rejects the name, but this error branch then interpolates that same untrusted value directly into an `HTMLResponse`; Python's `!r` does not escape HTML. An attacker-controlled link can therefore render arbitrary markup under the dashboard's origin. Use a plain-text response or HTML-escape the name before constructing this response.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+    "url": "https://github.com/EDKarlsson/systemone-gateway/pull/31#discussion_r4908431537",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed: the 404 and 422 bodies from `/ui/partials/logs` are now plain text and no longer echo the name. Test `test_unknown_name_is_not_echoed_as_html`.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "src/systemone_gateway/logview.py",
+    "line": 45,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Parse rotation suffixes from the end of the filename**\n\nWith a valid upstream key such as `llama.log.server`, `upstream_log_path()` creates `llama.log.server.log`, which passes `NAME_RE`. Splitting at the first `.log` then attempts `int('server.log')` and raises `ValueError`. Because every lookup calls `list_logs()`, this one file breaks the Logs page and all log-reading endpoints, including requests for `gateway.log`. Extract only a terminal numeric rotation suffix instead of treating everything after the first `.log` as a rotation number.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+    "url": "https://github.com/EDKarlsson/systemone-gateway/pull/31#discussion_r4908431543",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed: the sort key uses `NAME_RE`'s terminal `.N` group only. Test `test_listing_survives_log_in_name` (raised ValueError before).\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "src/systemone_gateway/logview.py",
+    "line": 153,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Drain the old file before switching to the rotated replacement**\n\nIf a line is appended and the log is rotated during the polling sleep, the inode check closes the old descriptor without reading the newly appended line. A reproduction that appends `last-before-rotation`, renames the file to `gateway.log.1`, and creates a replacement during that sleep emits only the replacement's first line. Consequently, the SSE endpoint silently loses records at normal rotation boundaries despite promising to follow rotation. Drain the old descriptor before closing it when the inode changes.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+    "url": "https://github.com/EDKarlsson/systemone-gateway/pull/31#discussion_r4908431546",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed: when the inode changes or the file disappears, the old descriptor is drained (including a pending partial line) before switching. Test `test_follow_drains_old_file_on_rotation` reproduces your sequence; it timed out before the fix.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "src/systemone_gateway/logview.py",
+    "line": 113,
+    "author": "chatgpt-codex-connector[bot]",
+    "description": "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow?style=flat)</sub></sub>  Validate the requested level before looking up its index**\n\nFor a log containing a recognized level, requesting `/admin/api/logs/gateway.log?level=info` or any other unsupported level reaches `LEVELS.index(level)` and raises an uncaught `ValueError`, returning a server error instead of rejecting the filter. The dashboard partial accepts the same unrestricted string and fails identically. Validate the query against the supported levels, returning a client error for unsupported values, or normalize it before filtering.\n\nUseful? React with \ud83d\udc4d\u00a0/ \ud83d\udc4e.\n\n<!-- codex-code-review-finding:v1 -->",
+    "url": "https://github.com/EDKarlsson/systemone-gateway/pull/31#discussion_r4908431550",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed: `level` is case-insensitive and anything outside DEBUG..CRITICAL is a 422 from both the API and the partial. Test `test_level_is_validated_and_case_insensitive`.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   }
+  ],
+  "head_of_pr": "1649631570171903cf7760c95d524a1162b6b118"
+ },
+ {
+  "id": "writ#39@10cd27247e",
+  "github": "EDKarlsson/writ",
+  "repo": "~/git/ai-workspace/projects/writ",
+  "pr": 39,
+  "title": "fix: refuse a .writ/ symlink named through another case (F1)",
+  "merged": true,
+  "base": "6d3ac0b237a168dd123d7407805e207fcdeae9df",
+  "head": "10cd27247ee5973468ca775631b2351981a7aa66",
+  "expected": [
+   {
+    "file": "crates/writ/src/store/mod.rs",
+    "line": 399,
+    "author": "Copilot",
+    "description": "`stored_name` (and the `file_name` handling here) cannot change the result of `in_store` in any state the store can reach, yet it costs a full `read_dir` scan of the link's folder every time `resolve_target` meets a symlink outside `.writ/`.\n\n`link` is known to be a symlink, and `store` canonicalizes to a real directory. `folder.join(name).starts_with(store)` therefore differs from `folder.starts_with(store)` only when `folder.join(name)` equals the canonical store. That would make the link the store itself, a symlinked `.writ`, which is not possible here. `Workspace::at` refuses a symlinked `.writ` through `guard` before any `resolve_target` call. In that case `canonicalize(store)` would follow the link and the comparison would miss anyway. The only other path is the fallback when `canonicalize(store)` fails, which is the same dangling-`.writ` case that `guard` already refuses.\n\nThe doc comment says the name is \"taken as its folder holds it\", which suggests it matters for the `.WRIT` bug, but the `.WRIT` fix comes entirely from canonicalizing the folder. Dropping `stored_name` removes about 25 lines of case-folding logic and a per-symlink directory scan, which can be large for a big output folder. Optional: if the name comparison is kept deliberately, add a test where it decides the outcome.",
+    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899281",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Agreed, fixed in f49463a. `in_store` and `stored_name` are gone, along with the directory scan. The walk now recognizes the store under another spelling once, when the component is added (`store_spelling`): if it matches `.writ` up to ASCII case and canonicalizes to the store, it is replaced by the "
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "crates/writ/src/store/mod.rs",
+    "line": 400,
+    "author": "Copilot",
+    "description": "This fixes only the symlink check. `walk` still returns the path as spelled, so on a case-insensitive file system a target written as `.WRIT/...` keeps that spelling in `resolve_target`'s result. Other checks that compare the resolved target against `self.dir()` as written still miss it, even though `.WRIT` is the store there.\n\nIn `written.rs`, `write_files` does `place.target.strip_prefix(&self.briefs_dir())` to find a target in another brief's folder (`refused_path`, SDD \u00a73.2 Paths and Lock). For `<root>/.WRIT/briefs/<other-id>/docs/SOW-01.md` that returns `Err`, so the other-brief refusal is skipped. The write then lands in another brief's folder while only this brief's lock is held. `any_shared` and the recorded path have the same mismatch. I read this from the code and did not run it on a case-insensitive file system.\n\nThe PR text says the uppercase brief-id variant could not be reproduced, but this `.WRIT` prefix variant has the same root cause as F1. Either normalize the case of the store prefix once in `walk`/`resolve_target` (for example, rewrite a leading component that matches the store by real path to the store's own spelling), so every later comparison sees `.writ`, or add a case-insensitive-FS test showing the other-brief check holds for `.WRIT`.",
+    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899308",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Right, and fixed by the same change in f49463a. `walk` now returns the store's own spelling, so `strip_prefix(&self.briefs_dir())`, `any_shared` and the recorded path all see `.writ`. I also fixed the brief-ID variant on the same line: a folder name is now parsed as the ID it spells in lower case, s"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "crates/writ/src/store/mod.rs",
+    "line": 425,
+    "author": "Copilot",
+    "description": "Rule 5 (tests must not depend on one machine) and rule 6 (six targets): the new logic is only exercised by a test that returns early on a case-sensitive file system. This is the macOS/Windows-only integration test, which skips when `.WRIT` is not the store. On the Linux targets (4 of the 6), nothing runs the new `in_store` fallback or `stored_name`. The macOS jobs run it on `main` only, so a macOS regression would not show on the PR.\n\n`stored_name` has four branches that nothing tests directly: the exact match, a single entry differing in case, several entries differing in case (falls back to `name`), and none. The fail-closed branch in `in_store` (folder cannot be resolved, so it returns `true`) is untested too. All of these can be covered by platform-independent unit tests in the existing `mod tests` of this file, using a temp folder with entries like `Docs` and `docs`, and none depends on the file system's case rules.",
+    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899322",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Covered in f49463a. Three unit tests in `store/mod.rs` run on every OS, the four Linux targets included:\n\n- the store and other names are left as they are;\n- a folder of the same name elsewhere (another project's `.writ`, or a distinct `.WRIT` on a case-sensitive file system) is left alone;\n- the st"
+    ],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   }
+  ],
+  "head_of_pr": "2b0096ce5685964bdf589637de85527b4bfdf2e6"
+ }
+]

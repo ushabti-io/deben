@@ -1,0 +1,16 @@
+---
+# CPU frequency scaling policy for Proxmox hosts.
+#
+# Proxmox ships `performance`, which on amd-pstate-epp / intel_pstate pins the
+# energy-performance preference to maximum and holds cores at high clock even at
+# a few percent load. On these lightly loaded mini-PC hypervisors that is pure
+# heat for no measurable benefit.
+#
+# `powersave` is NOT a low-performance mode on these drivers: it is the adaptive
+# mode, and the energy_performance_preference below decides how aggressive it is.
+# Cores still boost under load.
+pve_cpu_governor: powersave
+
+# balance_performance keeps boost responsiveness while letting idle cores drop.
+# Available values are driver-dependent; the role skips EPP if unsupported.
+pve_cpu_epp: balance_performance

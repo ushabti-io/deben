@@ -1,0 +1,21 @@
+---
+# Install + schedule weekly renewal of the Tailscale-issued pveproxy SSL cert
+# on all Proxmox nodes, plus an hourly probe of each node's Tailscale state.
+# See ansible/roles/pve-tailscale-cert/README.md.
+#
+# Default run installs the timer. On a node with no metrics file yet it also
+# runs the script once so the node exposes metrics immediately; that run only
+# renews if the cert is within the threshold window.
+#   ansible-playbook -i ansible/inventory/inventory.yml \
+#     ansible/playbooks/pve-tailscale-cert.yml --forks=1
+#
+# Force immediate renewal (used for recovery / new nodes):
+#   ansible-playbook -i ansible/inventory/inventory.yml \
+#     ansible/playbooks/pve-tailscale-cert.yml --forks=1 \
+#     -e pve_tailscale_cert_run_now=true
+
+- name: Install Tailscale pveproxy cert renewal
+  hosts: proxmox
+  become: true
+  roles:
+    - role: pve-tailscale-cert

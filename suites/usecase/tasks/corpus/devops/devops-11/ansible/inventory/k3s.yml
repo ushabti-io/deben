@@ -1,0 +1,50 @@
+# K3s Cluster Inventory
+# Lab K3s Cluster — 3 servers + 6 agents + PostgreSQL HA (2 VMs)
+#
+# SSH access uses the 1Password SSH agent (homelab-k3s-cluster key).
+# Requires SSH_AUTH_SOCK=~/.1password/agent.sock (set in .env.d/base.env).
+# The .ssh/k3s-cluster.pub file pins IdentitiesOnly to avoid MaxAuthTries failures.
+
+k3s_cluster:
+  children:
+    k3s_servers:
+      hosts:
+        lab-kcs-vm-pve-node-1:
+          ansible_host: 192.0.2.50
+        lab-kcs-vm-pve-node-6:
+          ansible_host: 192.0.2.51
+        lab-kcs-vm-pve-node-7:
+          ansible_host: 192.0.2.52
+
+    k3s_agents:
+      hosts:
+        lab-kca-vm-pve-node-2:
+          ansible_host: 192.0.2.60
+        lab-kca-vm-pve-node-3:
+          ansible_host: 192.0.2.61
+        lab-kca-vm-pve-node-1:
+          ansible_host: 192.0.2.62
+        lab-kca-vm-pve-node-6:
+          ansible_host: 192.0.2.63
+        lab-kca-vm-pve-node-7:
+          ansible_host: 192.0.2.64
+        lab-kca-vm-pve-node-5:
+          ansible_host: 192.0.2.65
+
+    k3s_db:
+      hosts:
+        lab-psql-dbs-k3s:
+          ansible_host: 192.0.2.44
+
+    pg_nodes:
+      hosts:
+        lab-psql-primary:
+          ansible_host: 192.0.2.46
+        lab-psql-standby:
+          ansible_host: 192.0.2.45
+
+  vars:
+    ansible_user: k3sadmin
+    ansible_connection: ssh
+    ansible_ssh_private_key_file: "{{ inventory_dir }}/../.ssh/k3s-cluster.pub"
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o IdentitiesOnly=yes"

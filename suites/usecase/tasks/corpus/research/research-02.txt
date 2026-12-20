@@ -1,0 +1,1156 @@
+# Generative AI Design Patterns (Lakshmanan et al.), Chapter 8: Addressing Constraints
+
+## Chapter 8. Addressing Constraints
+
+[P1] Deploying LLMs in production environments presents a unique set of challenges that go far beyond simply getting a model to work. While LLMs offer remarkable capabilities, they also demand substantial computational resources, introduce latency concerns, and can quickly become cost prohibitive at scale. The gap between a proof-of-concept that works on a single query and a production system serving thousands of users is often overlooked.
+
+[P2] In this chapter, we provide patterns that address concerns you’re likely to face when deploying LLMs in production systems. Whether you’re facing hardware limitations, budget constraints, or strict latency requirements, the patterns presented here offer proven strategies for optimizing your LLM deployment.
+
+[P3] We’ll explore five key patterns that tackle different aspects of production constraints. The section on the Small Language Model (Pattern 24) shows you how to reduce computational overhead through model distillation and quantization techniques. The section on Prompt Caching (Pattern 25) demonstrates how to eliminate redundant processing and reduce both costs and latency. The section on Optimizing Inference (Pattern 26) covers advanced techniques like continuous batching and speculative decoding to maximize hardware utilization. The section on Degradation Testing (Pattern 27) provides the metrics you need to validate that your LLM-based application is performing well, and it also covers actions that you can take if it’s falling short in some aspect of performance. Finally, the section on Long-Term Memory (Pattern 28) helps you maintain user history between sessions and remember user requests for personalization.
+
+[P4] Together, the patterns in this chapter form a comprehensive toolkit for transforming resource-intensive LLM deployments into efficient, scalable production systems.
+
+## Pattern 24: Small Language Model
+
+[P5] The Small Language Model (SLM) pattern is a set of techniques that enable you to use, without compromising unduly on quality, a small model that may fit better into your cost and latency constraints. Distillation reduces the size of the model by narrowing its knowledge scope, quantization reduces the precision of the model parameters to consume less memory, and speculative decoding uses a small model to generate tokens and a large model to backstop it.
+
+## Problem
+
+[P6] To run a frontier LLM on your own hardware, you need state-of-the-art graphics processing units (GPUs) and virtual machines (VMs) with hefty memory requirements. If your infrastructure is on a hyperscaler (such as AWS, Azure, GCP, or OCI), then these requirements come with high cloud bills and scarcity—at the time of writing, hyperscalers routinely run out of the desired hardware resources. If you invoke frontier LLMs via the provider’s API, you don’t need to operate the machine, but the cost and availability problems don’t go away—instead of you having to manage memory and scarcity, the provider has to.
+
+[P7] For simplicity’s sake, we’ll assume in this section that you’re running locally. However, the solution applies even if you use only fully managed, remote versions of foundational models—you could change over to similarly hosted versions of SLMs to reduce the cost and availability impact on your applications.
+
+## GPU requirements
+
+[P8] LLMs can require multiple state-of-the-art GPUs to run inference. For example, the Llama 4 Scout model by Meta requires 4 × H100 GPUs with 80 GB. The single-instance price point at the time of writing (June 2025) can be above $10/hour.
+
+[P9] Couldn’t you just use a smaller model? If the task is easy, perhaps. However, smaller models often struggle with complex tasks. For example, suppose you ask a model to generate documentation for some Python code:
+
+[P10] # Complex prompt that might challenge smaller models
+prompt = f"""Below is a Python code snippet. Please generate comprehensive 
+documentation for it.
+ 
+Code:
+{code_example}
+ 
+Documentation:"""
+
+[P11] The Gemma 3 27B model does well on this task, annotating the code with the documentation:
+
+[P12] [Code listing omitted: 33 lines]
+
+[P13] However, a smaller model, Gemma 3 1B, returns only plain explanations of the functions:
+
+[P14] This code defines a `TaskManager` class that manages a collection of `Task` objects. It provides methods for adding, retrieving, deleting, and listing tasks. The `Task` class represents a single task with its ID, title, description, completion status, and a list of tags.
+
+[P15] The `TaskManager` class initializes a dictionary of `tasks` to store the tasks, using a file named “tasks.json” for persistence. It also includes a `next_id` to generate unique IDs for new tasks.
+
+[P16] The `add_task` method adds a new task to the `tasks` dictionary. It checks if the task already exists and adds it if it doesn’t. It also updates the `next_id`.
+
+[P17] The `get_task` method retrieves a task from the `tasks` dictionary by its ID.
+
+[P18] ...
+
+[P19] As you can see, simply switching to a smaller model won’t provide the same quality of response. For most applications, the results from the larger model are more useful.
+
+## Slowness
+
+[P20] Models with more parameters have higher latency. In the preceding example, the larger LLM needs to compute 27 billion instead of 1 billion parameters to generate the next token in order to generate a high-quality response. This results in fewer tokens being generated per second, as shown in Table 8-1.
+
+[P21] Model | Tokens per second
+
+[P22] Gemma 3 27B | 3.26 tokens per second
+
+[P23] Gemma 3 1B | 8.82 tokens per second
+
+[P24] In our own experiment, we used the same underlying hardware (2 × A100-40 GB GPUs) to generate responses with models of different sizes. We found that smaller models provide faster token generations.
+
+[P25] Besides their lower response latency, SLMs are more cost-efficient since you need less hardware with them. Due to their smaller size, they are also easier to deploy, their hardware is easier to acquire, and in some cases, you can even run them on edge devices like smartphones.
+
+[P26] One approach to addressing the cost, availability, and speed problems is to loosen the hardware requirements—if you can reduce the memory footprint of the LLM, you can use less powerful GPUs on lower-memory machines. However, as we showed previously, smaller models can’t handle more complex tasks due to the smaller number of parameters.
+
+[P27] Is there a way to use an SLM without compromising on response quality?
+
+## Solution
+
+[P28] You’ll often prototype with a frontier foundational model and then try to replace the large foundational model with a smaller one. There are three options for going from a large foundational model to a smaller one without compromising unduly on response quality. Option 1, distillation, reduces the size of the model by narrowing its knowledge scope—the smaller model does only the tasks required by your application. Option 2, quantization, compromises a tiny bit of model accuracy by reducing the precision of the model parameters to consume less memory. Option 3, speculative decoding, uses a smaller and a larger model in tandem—this reduces latency without compromising accuracy, but at the expense of complexity.
+
+[P29] Another alternative to reduce model latency is model pruning. However, we won’t discuss pruning in this chapter because it typically produces lower-quality results than the three options covered in this pattern. Unlike the alternatives demonstrated here, pruning significantly impacts the LLM’s performance.
+
+## Option 1: Distillation
+
+[P30] Most LLM use cases in business applications have a narrow knowledge scope: for instance, your use case may be to extract business information from unstructured data or answer questions about a very limited set of topics. You usually don’t need the entirety of the world knowledge on which the LLM was trained. For narrow-scoped knowledge applications, it’s a good idea to use smaller models to reduce the resource requirements and, ultimately, the costs.
+
+## The concept
+
+[P31] To address the bottlenecks in larger language models, you can select just the specific world knowledge you care about from an LLM and fine-tune a smaller model on the larger model’s responses to problem-specific inputs. This approach is known as model distillation, and the idea behind it is that a typical readily available smaller model was trained on comprehensive world knowledge and does any specific complex task poorly. But if you allow it to forget all the tasks you don’t need it to know about, you can focus its limited model parameters on extracting and transferring domain-specific knowledge that’s tailored to the tasks you do care about.
+
+[P32] Model distillation transfers knowledge from a larger “teacher” model to a smaller “student” model by guiding the student to mimic the teacher’s behaviors, outputs, or decision-making patterns. This concept was pioneered in a 2015 paper titled “Distilling the Knowledge in a Neural Network” by Geoffrey Hinton, Oriol Vinyals, and Jeff Dean, which laid the foundation for this widely used technique in ML.
+
+[P33] Figure 8-1 shows how fine-tuning an SLM works. The input data is used to prompt both models for a response, and instead of providing fixed responses, you use the tokens generated by the teacher model as the expected output for the smaller model. During the training, you can vary the larger model’s temperature parameter to control the generated responses’ probability distribution.
+
+## Figure 8-1. Teacher-Student workflow during a model distillation process
+
+## The training process
+
+[P34] In this section, we highlight key parts of the training process—please refer to the full example in our GitHub repository for context.
+
+[P35] In the training process, you distill a larger language model into a smaller one under the assumption that the smaller one should generate the same response as the larger one. Then, you update the smaller model based on the difference between the responses of the smaller and larger models.
+
+[P36] First, you need to generate a model response from the larger “teacher” model. For this, you can focus on the forward pass by using torch.no_grad() because you don’t need to calculate any gradients or update the larger model. Using torch.no_grad() will save resources and speed up the inference:
+
+[P37] with torch.no_grad():
+    teacher_outputs = self.teacher_model(**inputs)
+    teacher_logits = teacher_outputs.logits
+
+[P38] Once you have the expected output from the teacher model, you can generate the response from the student model:
+
+[P39] student_outputs = model(**inputs)
+student_logits = student_outputs.logits
+
+[P40] Next, update the student model to mimic the teacher model. The first step is to capture the standard language modeling loss for the student model:
+
+[P41] task_loss = student_outputs.loss
+
+[P42] After capturing the initial student loss, you need to apply the temperature scaling before calculating the distillation loss. You want to scale the logits to make the probability distributions of both models more comparable, and you can do this by dividing the logits by the temperature. A lower temperature will concentrate around high confidence predictions, while a higher temperature will flatten the probabilities. Scaling will reduce large mismatches between the teacher and student outputs and avoid sharp update swings:
+
+[P43] student_logits = student_logits / self.temperature
+teacher_logits = teacher_logits / self.temperature
+
+[P44] With the scaled logits, you can now measure the similarity between the probability distributions of the student and teacher models.
+
+## Measuring similarity
+
+[P45] You can use Kullback–Leibler divergence (KL divergence) to force the smaller model to mimic the larger model’s responses. In knowledge distillation, the student model uses log_softmax and the teacher model uses softmax in the KL divergence calculation, for specific mathematical reasons that are tied to how PyTorch’s implementation of torch.nn.functional.kl_div() works. Let’s break this down:
+
+[P46] KL divergence between two distributions, P and Q, is defined as follows:
+
+[P47] The first term (entropy) is computed using log probabilities of P, and the second term (cross-entropy) uses probabilities from Q. The log_softmax term provides the log-probabilities of P (the student’s distribution), which makes this calculation efficient.
+
+[P48] You need to calculate the log probabilities for the student by using torch.log_softmax(student_logits), while the teacher’s logit probability distribution is calculated based on torch.softmax(teacher_logits). The 'batchmean' averages the loss across the entire batch during the training. Finally, the divergence loss is then scaled by the square of the temperature, and the temperature scaling softens the probability distribution. This prevents the model from becoming too confident. For example, if the model predicts one token close to 1 and all other tokens near zero, the temperature scaling will dampen the probability values to 0.6, 0.2, 0.1, and so on. This dampening preserves the teacher model’s “dark knowledge” of alternative tokens and enriches the learning signal for the student model:
+
+[P49] distillation_loss = torch.nn.functional.kl_div(
+    torch.log_softmax(student_logits, dim=-1),
+    torch.softmax(teacher_logits, dim=-1),
+    reduction='batchmean'
+) * (self.temperature ** 2)
+
+[P50] In addition, you’ll use a softmax for the teacher model to make sure it is a valid probability distribution (that is, that the sum of values equals 1), which aligns with the mathematical definition of KL divergence.
+
+[P51] As the last step, you can now combine the two losses: the loss from the student’s performance of the task and the student’s ability to mimic the teacher (this is the distillation_loss):
+
+[P52] loss = (1 - self.alpha) * task_loss + self.alpha * distillation_loss
+
+[P53] Self.alpha balances the contribution of the two losses. If alpha = 1, only distillation loss is used. (The student model learns from the teacher.) If alpha = 0, only task loss is used. (The student learns from the data.)
+
+[P54] With the combined loss, you can now update the student model and process the next batch until your training reaches the desired loss minimum.
+
+## Meta distillation loop
+
+[P55] You can apply distillation in an iterative process. Going from a large model to a smaller version may involve multiple rounds of distillation to reduce the model size gradually while preserving the model’s performance.
+
+[P56] Alternatively, you can employ ensemble distillation, which was introduced in a 2020 paper by Zeyuah Allen-Zhu and Yuanzhi Li. They showed that knowledge can be distilled from multiple teachers into one student. This approach is valuable if different teachers show slightly different aspects of the answer or if the task inherently has a high uncertainty. Another reason to use ensemble distillation is to compress multiple specialized models into a general-purpose model and thus simplify the production setup.
+
+[P57] As long as you can identify the specific types of prompts that the smaller model needs to handle, model distillation can be an effective way to reduce cost and latency. Often, you can develop the first version of your application with a frontier model as a prototype, log the prompts coming into the application, and create a distilled model that works well on those specific types of prompts.
+
+## Option 2: Model quantization
+
+[P58] LLMs typically store weights as 32-bit floating-point numbers (FP32) and therefore consume significant memory. For example, a 70B-parameter model in FP32 requires approximately 280 GB of memory just to store the weights. This precision level, while mathematically convenient during training, is often unnecessary for inference and creates substantial memory overhead that limits deployment options.
+
+## The concept
+
+[P59] Full-precision computation is resource-intensive, and that leads to slower matrix multiplications. This computation slowness then leads to higher token generation latency and reduced throughput for multirequest serving scenarios.
+
+[P60] Unlike distillation, which sacrifices some of the model’s knowledge breadth for efficiency, quantization maintains nearly all the knowledge and capabilities of the original model while addressing hardware constraints. By reducing precision (such as by using 8-bit or even 4-bit integers) as shown in Figure 8-2, the model’s memory footprint shrinks significantly. For example, an FP32 weight takes 4 bytes while an INT8 weight only takes 1 byte. However, the lower memory footprint comes with a trade-off: lower precision means less memory and faster computations but potential loss of accuracy. But the accuracy degradation due to quantization tends not to be dramatic—there will just be slightly lower values on metrics like BLEU scores, so it’s akin to using a slightly less capable model.
+
+## Figure 8-2. Illustrative example of quantizing model parameters
+
+[P61] There are three times to perform model quantization: before, during, and after training:
+
+[P62] Pretraining optimization
+
+[P63] Pretraining optimization comes in two flavors. First, you can optimize the model by converting it to a lower precision before starting training. This reduces the memory requirements for the training step and saves training costs. However, your GPUs must support low-precision operations to take full advantage of the memory savings.
+
+[P64] Another promising alternative, which has been used in production for many years, is quantization-aware training (QAT). During QAT, fake quantized operations are injected into the forward pass. The model “learns” to be robust to quantization effects because it experiences them during training. This often produces better results than post-training quantization because the model can adapt its parameters to minimize quantization errors. Recent work from Google DeepMind has shown astonishing results when using QAT.
+
+[P65] Quantization during training
+
+[P66] Two options for quantization during training are mixed-precision training and dynamic quantization. Mixed-precision training allows you to use different precision formats for different operations. For example, you could perform computations in FP16 for efficiency while accumulating weight updates in FP32 for stability. Two frameworks that support mixed-precision training are Microsoft’s DeepSpeed and NVIDIA’s Megatron-LM.
+
+[P67] Dynamic quantization adjusts the quantization parameters during training based on activation statistics. This helps the model adapt to changing distributions throughout the training process. This means that highly important activations are less compressed, while less essential activations are quantized to a higher degree. PyTorch has offered great support for dynamic quantization for several years.
+
+[P68] Post-training quantization
+
+[P69] Quantized low-rank adaptation (QLoRA) Sparse-quantized representation (SPQR) BitNet
+
+[P70] If you have a fully trained float 32 model, you can quantize it in one of three ways: weight-only quantization, full-model quantization, and using advanced post-training techniques.
+
+[P71] Weight-only quantization quantizes only the model weights while keeping activations at a higher precision. This means that the learnable parameters (weights) are stored at a lower precision but the computed values that flow through the network (activations) are computed at a high precision like float 32. Standard techniques are GPT quantization (GPTQ) and activation-aware weight quantization (AWQ).
+
+[P72] Full-model quantization quantizes both weights and activations, offering maximum efficiency gains but potentially more quality degradation. The quantization can be done statically, using a calibration dataset to determine the quantization parameters, or dynamically, by computing the quantization parameters on the fly during inference.
+
+[P73] More advanced post-training quantization techniques include the following:
+
+[P74] Quantized low-rank adaptation (QLoRA)
+
+[P75] This builds on top of the LoRA concept, where you can fine-tune an adapter that works with the original base model. QLoRA can be used to efficiently fine-tune already quantized models.
+
+[P76] Sparse-quantized representation (SPQR)
+
+[P77] This combines quantization and making weights sparse.
+
+[P78] BitNet
+
+[P79] This is an extremely low-bit approach that pushes quantization to binary or ternary representations. Microsoft has published a 1-bit quantization for models.
+
+## The method
+
+[P80] You can use the BitsAndBytesConfig Python library to perform post-training quantization. This library allows you to reduce memory usage while maintaining reasonable performance. You can find a complete example in the GitHub repository for this book, so we only highlight the key aspects of the code in this section.
+
+[P81] First, you need to create a quantization configuration and set a few parameters. When you set load_in_4bit=True, the model weights are compressed from standard 32-bit or 16-bit precision to just 4 bits, reducing memory requirements by approximately 8 times. The bnb_4bit_compute_dtype=torch.float16 parameter ensures that calculations are performed in 16-bit floating-point precision, which balances accuracy and speed. The quantization format is specified as nf4 (Normal Float 4), which is optimized specifically for language models to preserve the statistical properties of weights better. Finally, bnb_4bit_use_double_quant=True enables additional memory optimization by quantizing the quantization constants and thereby further reducing memory footprint without significantly impacting performance:
+
+[P82] quantization_config = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_compute_dtype=torch.float16,
+    bnb_4bit_quant_type="nf4",
+    bnb_4bit_use_double_quant=True,
+)
+
+[P83] Once you’ve defined the configuration, you can load the original base model by using Hugging Face’s AutoModelForCausalLM class:
+
+[P84] quantized_model = AutoModelForCausalLM.from_pretrained(
+    model_name,
+    quantization_config=quantization_config,
+    device_map="auto",
+    torch_dtype=torch.float16,
+    token=hf_token
+)
+
+[P85] You can then use the model like any other Hugging Face model—for inference locally, or you can save and deploy it:
+
+[P86] outputs = quantized_model.generate(
+    **inputs,
+    max_length=max_length,
+    num_return_sequences=1,
+    temperature=0.7,
+    do_sample=True
+)
+
+[P87] If you have decided to host your own model rather than use a full-resolution frontier model, it’s worth checking whether a 4-bit version of that model would lose much in the way of accuracy. If not, you can save considerably on cost and latency.
+
+## Option 3: Speculative decoding
+
+[P88] If your goal is lower latency but you don’t want to sacrifice model accuracy, speculative decoding might be a good alternative—it can accelerate LLMs without any need for retraining or architecture changes.
+
+## The concept
+
+[P89] Speculative decoding is an optimization technique that leverages two distinct language models to improve generation speed while maintaining output quality. The approach uses a teacher-student architecture in which two complementary models work together. A sophisticated LLM that produces highly accurate outputs but is computationally expensive and relatively slow serves as the teacher model and ground truth for token generation. A smaller, more efficient SLM that operates faster but may be less accurate acts as the student model and is specifically trained to emulate the behavior of the teacher model. For example, a 3B-parameter model might be trained to imitate a 405B-parameter model.
+
+[P90] During text generation, the process follows a specific workflow. The student model begins by rapidly proposing a sequence of tokens based on its training to imitate the teacher model’s behavior. Following this initial prediction, the teacher model evaluates the student’s proposed tokens in parallel, verifying whether it would have generated the same sequence. The outcome of this validation determines the next steps: if the teacher model agrees with the student’s predictions, the sequence is accepted and immediately output. However, if the teacher model disagrees, it falls back to its standard token-by-token generation process to ensure accuracy.
+
+## Why it works
+
+[P91] The fundamental principle behind speculative decoding is that not all tokens require the computational power of a large model for accurate generation. Token difficulty varies significantly—simple, predictable tokens like common words or obvious completions can be reliably generated by the smaller student model, while complex or context-dependent tokens benefit from the teacher model’s advanced capabilities. This selective use of computational resources allows for significant speed improvements while maintaining the quality standards of the larger model. The approach is particularly effective because it balances the trade-off between speed and accuracy by dynamically choosing the appropriate model based on the complexity of the current generation task (see Figure 8-3).
+
+[P92] Here’s an example of how speculative decoding would play out for a sequence of tokens (see also Figure 8-3):
+
+[P93] [Code listing omitted: 16 lines]
+
+[P94] You achieve the inference speed increases for two reasons. First of all, you generate the proposal tokens through the smaller LLM. In addition, you can generate multiple tokens at once. You can request multiple tokens since you have a second model to validate the predictions, and you can afford it because the initial token predictions are fast and cheap. Secondly, the validation of the prediction is also fast, and you only need to correct the predictions for tokens where the smaller model made a mistake.
+
+## Figure 8-3. A single forward pass of speculative decoding involves two models, with the larger model verifying and accepting much of the output of the smaller model
+
+## The method
+
+[P95] Many LLM deployment frameworks support speculative decoding in one form or another. For our core example (see GitHub), we’re demonstrating speculative decoding with vLLM, which is a frequently used framework for serving LLM models like Llama-3.2-3B. In our example, we used a smaller model to predict the next tokens and a larger model to validate the prediction and, if needed, correct the prediction. We used Google’s Gemma 2 2B model to predict the next tokens and the larger Gemma 2 9B model to validate the prediction and, if needed, correct the prediction. Sampling the tokens, checking them with the larger model, and correcting them is done under the hood by the LLM serving framework, which in our case is vLLM:
+
+[P96] [Code listing omitted: 18 lines]
+
+[P97] Speculative decoding is also discussed in the section on Pattern 26, Inference Optimization.
+
+## Example
+
+[P98] Let’s say you’re interested in creating an SLM that’s capable of documenting Python code.
+
+[P99] You’ll create the SLM in two stages. In the first stage, you’ll distill a 12-billion parameter model down to a 1-billion parameter model that’s capable of generating documentation, and in the second stage, you’ll quantize the 32-bit model to a 4-bit model. The full code for this example is in the GitHub repository of the book.
+
+## Distillation
+
+[P100] As we pointed out earlier, the small model (Gemma 3 1B, in our case), as originally trained, performs rather poorly on this task. But say you ask an off-the-shelf Gemma 3 1B model to generate documentation with the following prompt:
+
+[P101] Below is a Python code snippet. Please generate comprehensive documentation for it.
+
+[P102] Code:
+
+[P103] import json
+
+[P104] import logging
+
+[P105] from dataclasses import dataclass
+
+[P106] from pathlib import Path
+
+[P107] from typing import Dict, List, Optional
+
+[P108] # Configure logging
+
+[P109] logging.basicConfig(
+
+[P110] level=logging.INFO,
+
+[P111] ...
+
+[P112] Documentation:""”
+
+[P113] Then, it will respond with this:
+
+[P114] This code defines a `TaskManager` class that manages a collection of `Task` objects. It provides methods for adding, retrieving, deleting, and listing tasks. The `Task` class represents a single task with its ID, title, description, completion status, and a list of tags.
+
+[P115] ...
+
+[P116] The generated documentation is acceptable, but it lacks details. Larger models, like Gemma 3 27B, generated the documentation in line with the provided code. That way, the model can annotate function arguments and expected return values.
+
+## Creating training data
+
+[P117] Normally, you’d deploy an application with a frontier model and log the user prompts to obtain a diverse set of coding tasks that the SLM will need to handle well. You’d use the actual input prompts that your application encounters for training.
+
+[P118] This is a book, though, so we’ll take a shortcut: we’ll use Anthropic’s Claude to create 1,000 input prompts. Here, the input prompts consist of Python code for which we want the model to generate documentation:
+
+[P119] You are a helpful AI assistant that generates high-quality Python code examples.
+
+[P120] Generate a nontrivial but not too complex Python code example. Focus on common programming patterns and best practices. Return only the code, with no documentation or explanation. Make sure the code is complete and limited to 500 tokens.
+
+[P121] If you wanted, you could use Pattern 16, Evol-Instruct (from Chapter 5) to deepen the instructions and make them more complex.
+
+[P122] In our GitHub repository, we provide you with a script that will generate the training set for our example. The script will also generate Python code examples for the distillation:
+
+[P123] $ generate_training_set.py
+
+[P124] If you want to reuse this example for your specific business problem, the downstream implementation expects the following data structure:
+
+[P125] [Code listing omitted: 14 lines]
+
+## Distilling Gemma
+
+[P126] We used Gemma 3 12B as the teacher and Gemma 3 1B as the student. The teacher is reasonably good at the task. The training requires GPUs with a large memory because both the teacher and the student model need to be held in the GPU memory for efficient training. For this task, we use an NVIDIA A100-80 GB GPU. On this hardware, the training, with 10 epochs, completed in around one hour.
+
+[P127] Here’s the documentation that the SLM generates after the distillation for the program in the previous section:
+
+[P128] [Code listing omitted: 19 lines]
+
+[P129] The results are significantly improved. However, despite the model’s relatively modest size of 1 billion parameters, the high-precision weights lead to slow inference. Testing reveals inference latencies of several minutes for generating code with documentation included, so let’s employ model quantization to reduce that latency.
+
+## Quantization
+
+[P130] After creating a distilled Gemma 3 1B model, we quantized it from 32-bit floating point weights to 4-bit integer weights. The output looks identical to the larger model output, but the inference is much faster: only 19 seconds, compared to several minutes for the 32-bit model.
+
+[P131] The full example, which is available in our GitHub repository, shows the combined distillation and quantization of the Gemma 3 model.
+
+## Considerations
+
+[P132] In production systems, the Small Language Model pattern, which consists of distillation on a narrow range of tasks and/or quantization, can help you meet cost and/or latency constraints. However, model distillation and quantization come with several limitations, so it may be worth considering other alternatives.
+
+## Limitations
+
+[P133] In the case of model distillation, you need to consider the loss of generality. Student models often excel only in their trained tasks and sacrifice the teacher’s broader capabilities. That’s an acceptable limitation if your distilled model is used in a domain-specific application. However, if you use the distilled model in a general setting, the models typically underperform their teachers, especially on difficult or unusual examples.
+
+[P134] In addition, student models acquire the biases and errors that are present in their teacher models.
+
+[P135] In the case of quantized models, the fundamental tradeoff is between model performance and resource efficiency. Lower bit precision (such as 4-bit integer or 2-bit integer) offers greater memory and compute savings, but it typically results in more significant accuracy degradation compared to higher-precision formats (like 1-bit integer).
+
+[P136] Furthermore, not all model architectures respond equally well to quantization. Transformer architectures in LLMs can be particularly sensitive to quantization in attention mechanisms and specific feed-forward network layers.
+
+[P137] While quantized models use less memory and can be faster, hardware support for specific bit formats is crucial. Some quantization formats may not have optimized kernels on all hardware, and that can potentially lead to slower inference despite using less memory. Different hardware accelerators support different quantization schemes optimally. For example, some GPUs have specialized int8 tensor cores, while others may be optimized for other formats like int-4.
+
+## Alternatives
+
+[P138] Distillation, quantization, and speculative decoding can be used individually or in combination.
+
+[P139] If you don’t care about cost, only latency, consider model sharding, in which the model server divides a model among several devices. This distributes the computational workload among different GPUs, which can lower latency without losing accuracy, as you would with a smaller model.
+
+[P140] Parallelization presents another powerful strategy for improving the performance of larger LLMs. Instead of processing multiple requests sequentially, you can process them simultaneously, which significantly decreases the effective latency across multiple requests. This approach particularly shines in high-traffic scenarios where individual requests use only a fraction of the model’s context length. However, parallelization has clear limitations: it remains constrained by both the model’s maximum context length and the available GPU memory. Despite these constraints, parallelization often provides substantial performance benefits for many production deployments. Consider it first when you’re optimizing deployment latency.
+
+[P141] Continuous batching (see the section on Inference Optimization, Pattern 26) takes the parallelization concept even further. Instead of processing fixed batches, this technique dynamically pulls new requests from a queue whenever space becomes available in the current batch. This approach proves especially effective when handling a high volume of requests with varying context lengths. By maintaining consistent GPU utilization, continuous batching can achieve even lower latency than standard parallelization. However, it shares the same fundamental limitations regarding context length and GPU memory, and it requires specialized deployment infrastructure to support the dynamic batching mechanism.
+
+[P142] Prompt Caching (Pattern 25) offers a different approach to latency optimization that’s particularly valuable for applications with repetitive requests. By storing and reusing previous inference results for identical prompts, caching can deliver nearly instantaneous responses for repeated queries. While novel requests still face the slow inference time of a large model, frequently accessed responses become lightning fast. This makes caching particularly effective for applications like customer service chatbots and code completion tools, in which certain queries appear frequently. The effectiveness of caching directly correlates with the repetitiveness of your workload—the more repeated queries you handle, the greater the performance benefit.
+
+[P143] Models that employ QAT, exemplified by Google’s Gemma 3 QAT model, have demonstrated substantial advancements in model efficiency and performance. QAT models present a compelling alternative when available, with significant improvements in inference speed, reduced memory footprint, and lower power consumption.
+
+[P144] If your application is domain specific, Pattern 15, Adapter Tuning (from Chapter 5) can be a good alternative. The model will have a smaller memory footprint and provide lower latencies, but it comes with additional fine-tuning complexity.
+
+## References
+
+[P145] Knowledge distillation was introduced in Hinton, Vinyals, and Dean’s seminal 2015 paper “Distilling the Knowledge in a Neural Network.” The field of LLM quantization was significantly advanced by GPTQ for accurate post-training quantization and AWQ for activation-aware weight quantization, with QLoRA demonstrating how to combine quantization with parameter-efficient fine-tuning. Microsoft’s BitNet papers pushed quantization to its extreme, showing that 1-bit and 1.58-bit transformers could maintain competitive performance while dramatically reducing computational requirements. Speculative decoding was introduced by Leviathan, Kalman, and Matias (2022), who showed that it could accelerate off-the-shelf models without retraining or architecture changes.
+
+[P146] The broader landscape of inference optimizations was captured by Xia et al. (2024) in their comprehensive survey “Unlocking Efficiency in Large Language Model Inference.”
+
+[P147] Amazon Pharmacy employs fine-tuned SLMs to perform pharmalexical normalization (to standardize drug names and dosage information).
+
+## Pattern 25: Prompt Caching
+
+[P148] The Prompt Caching pattern provides a way to reuse previously generated responses (in the case of client-side caching) and/or model internal states (in the case of server-side caching) for the same or similar prompts. The similarity can be based on prompt meaning (semantic caching) or overlap (prefix caching). While the main objective with prompt caching is to reduce generation costs, in some cases, it will also reduce your generation latencies.
+
+## Problem
+
+[P149] After you deploy LLM-based business applications, you’ll often find that a large portion of user requests consist of the same few questions repeated over and over. For example, 31% of callers to cable companies call to report an outage, 30% of calls to banks are about login problems, and 40% of callers to physical stores want to know store hours. Recomputing the model responses for such repetitive requests when the model has already computed a response is wasteful on several fronts:
+
+[P150] Hardware utilization
+
+[P151] Recomputing the same request over and over locks up the GPU for novel requests, which get stuck in a queue behind the repetitive requests. This is especially an issue for startups whose usage is ramping up and whose hardware procurement hasn’t caught up. It may affect more mature businesses at times when they are compute-bound, such as peak hours.
+
+[P152] User time
+
+[P153] You can improve your application’s UX by short-circuiting request generation for prompts that it has seen before by reusing previously computed responses. Reuse cuts down the average wait time, which is valuable in interactive applications where users expect fast responses. In a user session that involves multiple requests, returning some responses quicker will reduce the total time that it takes the user to resolve their issue.
+
+[P154] Hardware costs
+
+[P155] If your system is recomputing requests, you may be procuring more hardware—such as GPUs or Tensor Processing Units (TPUs)—than your application actually needs.
+
+[P156] Is there a way to avoid wasteful recomputation?
+
+## Solution
+
+[P157] You can cache LLM responses to repetitive requests. You don’t even need the whole request to repeat—Prompt Caching can work even if only part of the request is repeated.
+
+[P158] There are several options for caching LLM responses. The main distinction is where you want to cache them—client-side or server-side (see Figure 8-4). Client-side caching offers the highest reduction in latency, but it makes you responsible for operating the cache, and it only works for repeated requests from the same client. If you have lots of distributed clients (like mobile apps accessing a remote LLM directly) or if you use a model provider like Anthropic, OpenAI, or Google, server-side caching is a good option.
+
+## Figure 8-4. Different caching options for LLM-based applications
+
+## Client-side prompt caching (memoization)
+
+[P159] Client-side caching lets you retrieve responses for known requests. Every generated response is stored in a key-value (KV) cache called the response cache (see Figure 8-4), where the key is the prompt and the value is the response. Before submitting any request to the LLM, you check whether the prompt already exists in the response cache. By returning cached responses for already seen requests, response caching lets you shortcut the response generation via the LLM. You don’t make any network calls for cache hits, so this option reduces your generation latency; you also don’t invoke the LLM, so you save on LLM costs.
+
+## Python library caches
+
+[P160] Several LLM libraries, like LangChain, provide versions of client-side caching:
+
+[P161] [Code listing omitted: 11 lines]
+
+[P162] Besides this in-memory cache, LangChain supports other caching stores, such as Redis and Cassandra. Regardless of the cache store you pick, the setup is the same: pick your cache and then call set_llm_cache. Every time you invoke the LLM from your code, LangChain will check the cache before firing your request to the LLM.
+
+## Model provider client-side caching
+
+[P163] Model providers like OpenAI provide the option to cache client-side as well. If you set the OPENAI_CACHE_DIR environmental variable with a directory path, then the client will cache previously generated responses in this directory. You can find an example and a speed comparison in our GitHub repository:
+
+[P164] os.environ["OPENAI_CACHE_DIR"] = "./oai_cache"
+response = openai.chat.completions.create(
+    model="gpt-3.5-turbo",
+    messages=[{"role": "user", "content": """What is the capital of Monaco?
+Provide a detailed answer."""}],
+)
+
+## Semantic caching
+
+[P165] The downside of response caching is that it requires an exact text match. To avoid this, you can use a semantic cache (see Figure 8-5), where the cache is searched for queries that are similar, not only exactly the same.
+
+[P166] There are a few different ways to accomplish this:
+
+[P167] Using a canonical form of the key
+
+[P168] To increase the hit rate against the cache, you can use a canonical representation of the request as the key by replacing synonyms and removing phrases that don’t change the meaning of the request. You can use NLP operations such as stemming and text normalization to create such a canonical key.
+
+[P169] Using multiple keys for the same response
+
+[P170] You can also implement a semantic cache by generating semantically similar requests for the initial request and storing the response against all these similar keys (see Figure 8-5). This way, you increase the odds of a cache hit on subsequent, similar queries.
+
+## Figure 8-5. A semantic cache built with multiple keys for the same response
+
+[P171] The “Example” subsection of this section shows this approach to building a semantic cache.
+
+[P172] Embedding-based similarity search
+
+[P173] A third way to implement a semantic cache is to use a vector store instead of a KV store and look for cached requests that are close enough to a given query. This approach is implemented by the GPTCache open source package:
+
+[P174] data_manager = get_data_manager(CacheBase("sqlite"),
+                                VectorBase("faiss", ...))
+cache.init(
+    embedding_func=onnx.to_embeddings,
+    data_manager=data_manager,
+    similarity_evaluation=SearchDistanceEvaluation(),
+    )
+cache.set_openai_key()
+
+[P175] The problem with this approach is that you need to find a similarity threshold that hits the desired balance between false positives during cache hits and false negatives during cache misses.
+
+[P176] The downside of semantic caching is that users might get the same response to slightly different queries, and nuances can be lost. The system might seem less “smart” if it continuously responds with the same response.
+
+## Server-Side prompt caching
+
+[P177] Server-side caching takes a different approach than client-side caching. Instead of caching entire requests, server-side caching provides prefix caching, in which the LLM provider stores common parts of a prompt (which are often extensive system prompts or examples) and reuses previously computed internal model states for those common parts. That allows subsequent prompts that use the same prefix to load an initial state for the model generation from the cache and skip the redundant initial computation. Because it loads the initial state (shown in Figure 8-6), it has two major benefits:
+
+[P178] It doesn’t affect the creativity of the model. Each generation is generated by the LLM, and only the initial state of the LLM is reused. No precomputed responses are used, unlike in client-side caching.
+
+[P179] Reusing the initial, internal states of the LLM doesn’t affect the overall latency too much, but because it reloads the initial state, the time to first token (TTFT) metric is greatly reduced. This is particularly beneficial for streaming applications like chats, where users wait for the response stream to start. Work by Anthropic has shown some great results in reducing TTFT.
+
+[P180] Model providers like OpenAI, Anthropic, and Google cache prompts implicitly nowadays, but your prompts will need to hit a minimum token count to be cached. The minimum requirements are provider and model specific, but generally, the prompt needs to exceed 1,024 tokens. Whenever the provider can use a cached response, it will reduce your overall costs since token costs for cached responses are lower than for responses without cached initial states.
+
+[P181] Prefix caching is not limited to proprietary model providers. Popular open source LLM inference servers such as vLLM also support it, and in fact, vLLM was the first to support automatic prefix caching.
+
+## Figure 8-6. Loading the initial LLM state for a known system prompt
+
+[P182] Another option for server-side caching is context caching. In many business applications, users prompt the LLM and provide additional context, such as a video, a document, or an image. Gemini, for example, offers ways to cache multimedia content and reuse it for subsequent requests.
+
+## Example
+
+[P183] Since server-side caching is provided implicitly by either the model provider or the LLM inference server, we want to focus here on the client-side implementation. The main objective of client-side caching is to reduce overall requests to the LLM and therefore reduce inference costs and latency.
+
+[P184] In this example, we’re capturing the model’s response for a given prompt and storing the response on disk in JSON format. Instead of using a KV database like Redis, we hash the prompt and use the hash as the file name for our JSON data structures, which contain the previously generated response:
+
+[P185] [Code listing omitted: 13 lines]
+
+[P186] For every request, you need to check for a previously generated response for exactly the same prompt. If the generated hash for the request prompt matches a JSON file on disk, you can load the response from disk; otherwise, it will return None:
+
+[P187]    def get_cached_response(self, prompt: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a cached response if it exists."""
+        cache_key = self._get_cache_key(prompt)
+        cache_path = self._get_cache_path(cache_key)
+ 
+        if cache_path.exists():
+            with open(cache_path, 'r') as f:
+                return json.load(f)
+        return None
+
+[P188] If the return value from get_cached_response isn’t None, you can bypass the LLM generation and immediately return the previously generated response:
+
+[P189] cached_response = self.get_cached_response(prompt)
+    if cached_response:
+        return cached_response["content"]
+
+[P190] For new requests, you need to generate the LLM response once, as usual. In this example, we use Anthropic’s Claude, but the implementation works with every LLM.
+
+[P191] Once you get the response back from the LLM, you can store it on disk using the cache_response function so it will be available for future requests:
+
+[P192] [Code listing omitted: 13 lines]
+
+[P193] This is just a bare-bones caching implementation, but even so, it will save generation costs and reduce your model latency.
+
+[P194] If you want to turn the basic cache into a semantic cache, you can use an LLM to generate similar requests and then store them with the model response for the original request:
+
+[P195] [Code listing omitted: 25 lines]
+
+[P196] The LLM returns alternative requests. You can now store the semantic versions together with the response in the cache and save them for future lookups that match one of the semantic versions:
+
+[P197] semantic_requests = self._get_semantic_requests(prompt)
+all_requests = [prompt] + semantic_requests
+ 
+for request in all_requests:
+    self.cache_response(request, response_dict)
+
+[P198] For example, imagine a user submits the following prompt:
+
+[P199] Prompt: Explain the concept of prompt caching in AI systems. 100 words max.
+
+[P200] Response: # Prompt Caching in AI Systems
+
+[P201] Prompt caching stores previously processed prompts and their corresponding responses to reduce computational load and response time. When a user sends a prompt similar to one previously processed, the system retrieves the cached response rather than regenerating it. This optimization technique improves efficiency, conserves resources, and maintains consistent outputs for identical inputs. Prompt caching is particularly valuable in high-traffic AI applications where similar queries are common. The challenge lies in determining appropriate cache expiration policies and similarity thresholds to balance performance gains with response freshness.
+
+[P202] The semantic caching will now also cache the response for the following semantic requests:
+
+[P203] *1* What is prompt caching in AI and why is it important? Keep it brief (under 100 words).
+
+[P204] *2* Can you provide a concise explanation of how prompt caching works in artificial intelligence (100 words or less)?
+
+[P205] *3* In less than 100 words, describe what prompt caching means for AI performance.
+
+[P206] *4* Give a quick overview of prompt caching technology in modern AI systems (max 100 words).
+
+[P207] *5* How does prompt caching help optimize AI responses? Explain in under 100 words.
+
+[P208] *6* Summarize the purpose and benefits of prompt caching in AI frameworks (100-word limit).
+
+[P209] *7* What problem does prompt caching solve in large language models? Keep your answer under 100 words.
+
+[P210] *8* Briefly explain the mechanism and advantages of prompt caching in AI systems (max 100 words).
+
+[P211] *9* In 100 words or fewer, describe prompt caching and its role in efficient AI processing.
+
+[P212] *10* Provide a short technical explanation of prompt caching implementation in AI (no more than 100 words).
+
+[P213] For more scalable implementation, you might want to use a KV database so that multiple clients share the same cache. In addition, consider making the cache user-specific so that information from one user isn’t leaked to a different user.
+
+[P214] You can find the full implementation of our example in our GitHub repository.
+
+## Considerations
+
+[P215] Foundational models that support both server-side Prompt Caching and a large context window offer an appealing alternative to RAG. See the sidebar “RAG Versus Large Context Window” in the Pattern 6 (Basic RAG) section in Chapter 3, and also see the notebook in GitHub that illustrates this approach.
+
+[P216] While caching can drastically reduce your LLM generation costs, some aspects require careful consideration:
+
+[P217] Multitenant use
+
+[P218] If your LLM system is used by multiple tenants, caching can pose a potential risk of leaking information from one user to another. You can either employ a user identifier as part of the cache key, if you implement your own caching solution, or you can employ the user identifier in the system prompt to make the implicit model-provider caching user-specific. A more sophisticated implementation could incorporate federated learning; see Gill et al. (2024) for details.
+
+[P219] Invalidating a cache
+
+[P220] When you set up your cache, consider when each of the cache entries should be invalidated. Model providers set the time-to-live (TTL) to 5 minutes, but it often can be set to longer time periods. Invalidate the entire cache if the model version changes, since it would produce very different results.
+
+[P221] Client-side versus server-side caching
+
+[P222] Implicit server-side caching with model providers like OpenAI, Google, and Anthropic saves costs, but the latency improvements are limited to the TTFT. Since server-side caching uses the cache to load the initial state but still generates a full response, its latency savings are limited. If reducing overall latency for frequent requests is your goal, choose client-side caching since it will shortcut the entire response generation process.
+
+## References
+
+[P223] The GPTCache framework implemented a client-side semantic cache using embedding-based similarity. Gill et al. (2024) discuss how to build a user-centric semantic cache that uses federated learning to honor user privacy. Automatic prefix caching was introduced in a class project by Jha and Wang (2023) and implemented in vLLM.
+
+[P224] Notion uses prompt caching with Claude to make Notion AI faster and cheaper while maintaining state-of-the-art quality, thus optimizing internal operations and creating a more responsive user experience. Anthropic shows up to 90% cost reduction and 85% latency improvement for long prompts. OpenAI offers automatic prompt caching for prompts over 1,024 tokens, providing up to 80% latency reduction and 50% cost savings for applications like coding assistants and customer support chatbots.
+
+## Pattern 26: Inference Optimization
+
+[P225] Inference Optimization improves the efficiency of model inference when self-hosting LLMs by employing continuous batching, speculative decoding, and prompt compression. In continuous batching, requests are pulled from a queue and slotted into GPU cores as soon as they become available. Speculative decoding uses Small Language Model (Pattern 25) to efficiently compute the next set of tokens whenever the smaller model is able to do so. Prompt compression reduces the LLM’s memory footprint by preprocessing prompts to make them shorter.
+
+## Problem
+
+[P226] For business applications that deal with sensitive and often heavily regulated health care, financial, or legal information, it can be beneficial to host your own LLM. That way, your confidential, proprietary, or user data stays on your servers and can’t be shared or leaked by a third party—or reused to train a future version of a model that’s also available to your competition.
+
+[P227] However, hosting LLMs presents unique challenges. This pattern demonstrates three solutions for optimizing the inference performance of self-hosted LLMs. We assume you’re already familiar with running your own inference server, since covering model-hosting fundamentals would extend beyond this book’s scope. If you’re new to model hosting, consider exploring example setups using vLLM or SGLang.
+
+[P228] When you’re self-hosting LLMs in production environments, inference optimization is crucial—particularly for real-time applications like chatbots and conversational interfaces. Even when such applications perform complex tasks that require larger LLMs (with 70 billion or more parameters), users still expect response times that are comparable to those of smaller models or services like ChatGPT.
+
+[P229] Moreover, self-hosting LLMs is often constrained by the availability of GPUs, both in quantity and in terms of memory, so you need to utilize the available hardware as optimally as possible.
+
+## Solution
+
+[P230] There are three techniques (which are not mutually exclusive) that you can employ to improve the efficiency of inference when self-hosting LLMs: continuous batching, speculative decoding, and prompt compression. Let’s look at them one by one.
+
+## Option 1: Continuous batching
+
+[P231] In traditional ML, batching requests is a widely used practice to improve inference throughput, especially when using GPUs that can easily parallelize requests. This technique works well because ML models are problem specific. Each request provides the same input features, whether it is tabular data or embedding vectors, so requests are all the same size. This makes it possible to vectorize the matrix computations that underlie ML models.
+
+[P232] With LLMs, request patterns have changed, and input prompts have vastly different lengths. If you try to batch those requests as you would with traditional ML, the prompts would be padded to the same length, so the batching patterns would look like those in Figure 8-7.
+
+## Figure 8-7. Traditional batching applied to LLM requests
+
+[P233] Because of the varying lengths of the prompt requests, the traditional concept of batching fails, as Figure 8-7 shows. It would be highly wasteful to process multiple inputs together as a batch because the whole batch would be locked until the last prompt request was completed, leaving GPUs idling and users with short prompt requests waiting. This leads to an underutilization of the GPU when requests finish early, and it also leads to a poor latency for short requests if they have to wait for the complete batch to be processed.
+
+[P234] Thus, a new batching concept for LLMs is continuous batching. Instead of grouping requests into a batch and processing them together, requests are pulled from a queue and slotted into the GPU as soon as GPU cores free up. Figure 8-8 shows how the requests would be distributed among four parallel computation tracks.
+
+## Figure 8-8. Continuous batching applied to LLM requests
+
+[P235] Continuous batching improves the processing throughput by allowing requests to join and leave the batch at the granularity level of individual forward passes (iterations), rather than waiting for entire batches to complete. During each forward pass, the GPU processes all sequences, and after each iteration, the GPU checks whether any of the sequences produced a stop token. If they did, it removes the particular sequence from the batch and fills the open slots with the next request sequence from a request queue. After that, the next batch iteration will include the newly added sequence.
+
+[P236] Under the hood, the LLM kernels handle the dynamic resizing of the attention matrices as sequences enter or leave the batch, and they also clear the KV cache for existing sequences.
+
+[P237] Model inference servers like vLLM and SGLang offer continuous batching by default, so you won’t need to worry about the implementation details. The main change you need to make to take advantage of this is in how you submit your requests to the LLM inference server: instead of submitting individual requests, you should let the server optimize your inference.
+
+[P238] Don’t submit individual requests, as shown here:
+
+[P239] for prompt in prompts:
+    _ = model.generate(prompt, sampling_params)
+
+[P240] Instead, submit all requests to the server:
+
+[P241] _ = model.generate(prompts, sampling_params)
+
+[P242] The inference server will take care of slotting prompts into GPU cores as they become available.
+
+## Option 2: Speculative Decoding
+
+[P243] Speculative decoding is an optimization technique that leverages two distinct language models to improve generation speed while maintaining output quality. The approach uses a draft-target architecture, in which two complementary models work together:
+
+[P244] A smaller, more efficient language model, which operates faster but may be less accurate, acts as the draft model.
+
+[P245] A large, sophisticated LLM, which produces highly accurate outputs but is computationally expensive and relatively slow, serves as the target model and ground truth for token generation.
+
+[P246] The draft model is specifically trained to emulate the behavior of the target model, for example, a 1-billion-parameter model might be trained to imitate a 27-billion-parameter model. In this sense, the draft model is like the student and the target model is like the teacher. However, the draft model is not trained from or by the teacher; instead, both models may be trained from scratch on the same set of data. Another reason to refer to this architecture as “draft-target” rather than “student-teacher” is that both models are used—the goal is to replicate the response of the target model but to do so by first generating a draft response and then correcting that response in cases where the target model differs.
+
+[P247] Speculative decoding was discussed in greater detail in the “Pattern 24: Small Language Model” section earlier in this chapter.
+
+## Option 3: Prompt compression
+
+[P248] One of the biggest drivers of model memory consumption is the size of the context window in requests. Larger context windows increase the KV cache of the model’s underlying attention mechanism and consume substantially more memory. Also, business applications can create long prompts that easily exceed the context windows of memory-constrained model deployments. For example, in agent applications, you may need to provide the full context of the agent’s previous work, while in document-based workflows, you may need to provide the complete document.
+
+[P249] One way to keep prompt sizes from spiraling out of control is prompt compression, in which the prompt is preprocessed before it is submitted to the LLM. As highlighted by Li et al. (2024), prompt compression comes in two different flavors: hard and soft.
+
+## Hard prompt compression
+
+[P250] If you want to reduce the length of a prompt but keep the meaning in a human-readable way, you can use hard prompt compression by removing redundant content, applying abbreviations, or expressing meaning through keywords, as shown in Figure 8-9.
+
+[P251] You can perform the processing through regular expressions or by asking an LLM to compress the prompt. You can use the same LLM to try to reconstruct the original prompt from the compressed prompt to check for major information loss. LLMs usually respond to compressed prompts as they would have responded to the original prompt—just make sure to add checking for information loss and comparing responses to your evaluation suite.
+
+## Figure 8-9. Example of hard prompt compression
+
+## Soft prompt compression
+
+[P252] In soft prompt compression, the prompt is converted via an encoder into a continuous vector representation, which is injected into the prompt instead of the original content.
+
+[P253] Consider this long original prompt to summarize some context:
+
+[P254] Context:
+
+[P255] Johann Sebastian Bach (1685-1750) stands as one of the most influential composers in Western classical music history. Born in Eisenach into a musical family, Bach received his early musical education from his father and later his older brother Johann Christoph. His compositional output spans multiple genres and demonstrates unprecedented technical mastery and innovative harmonic language.
+
+[P256] ...
+
+[P257] His theoretical contributions include The Art of Fugue, an unfinished work exploring fugal technique in systematic fashion, and The Musical Offering, composed for Frederick the Great of Prussia. These works demonstrate Bach’s intellectual approach to composition, treating music as both art and mathematical science.
+
+[P258] Bach’s influence extends far beyond his historical period. Mozart studied and arranged several Bach works, Beethoven called him the “original father of harmony,” and the 19th-century Bach revival led by Felix Mendelssohn reintroduced his music to concert audiences. Modern jazz musicians like Bill Evans and Keith Jarrett have drawn inspiration from Bach’s harmonic innovations and structural principles.
+
+[P259] Question: Analyze Bach’s compositional techniques in his keyboard works, focusing on counterpoint, harmonic innovation, and structural organization. How do these techniques reflect the musical aesthetics of the Baroque period while simultaneously pointing toward future developments in classical music?
+
+[P260] Soft compression reduces that prompt to the following shorter prompt:
+
+[P261] <bach_1> <bach_2> <bach_3>... <bach_n>
+
+[P262] Question: Analyze Bach’s compositional techniques in his keyboard works, focusing on counterpoint, harmonic innovation, and structural organization. How do these techniques reflect the musical aesthetics of the Baroque period while simultaneously pointing toward future developments in classical music?
+
+[P263] Instead of submitting around 70 tokens of the biographical paragraph, the prompt now contains one dense vector, <bach_1>, with the encoded information. Each of the context’s paragraphs is encoded into the vectors <bach_1> to <bach_n>.
+
+[P264] Soft compression can also be provided to the model as KV values instead of embeddings, as done by the 500xCompressor. Research has shown drastic improvements in prompt compression rates.
+
+[P265] Soft compressions are model specific, which means a compressed prompt based on an encoder trained on a Llama 4 model can’t be submitted to a GPT-4 endpoint for a model request.
+
+## Example
+
+[P266] Our GitHub repository includes a comparison script that clearly demonstrates continuous batching. We observed a 20x improvement in throughput:
+
+[P267] Number of samples: 100
+Individual processing time: 106.11 seconds
+Individual throughput: 0.94 samples/second
+ 
+Batch processing time: 4.60 seconds
+Batch throughput: 21.74 samples/second
+ 
+Speedup factor: 23.07x
+
+[P268] Figure 8-10 (along with the GitHub repository) compares the latency of speculative decoding with the latency of the same model without speculative decoding. Speculative decoding is faster by roughly 14.2%.
+
+## Note
+
+[P269] Please note that the improvement heavily depends on the smaller model’s ability to predict the correct tokens. For example, if num_speculative_tokens is too long, there is a good chance that the larger model will need to recompute the tokens. In that case, throughput can be even slower than with the larger model alone, so it’s important to tune the num_speculative_tokens parameter carefully.
+
+## Figure 8-10. Comparison of latencies between standard and speculative decoding approaches
+
+## References
+
+[P270] Continuous batching was introduced by Yu et al. (2022) and is explained well by Daniel et al. (2023) in the Anyscale blog. A survey of prompt compression methods was carried out by Li et al. (2024). Speculative decoding was introduced by Leviathan, Kalman, and Matias (2022), who showed that it could accelerate off-the-shelf models without retraining or architecture changes. Prompt compression is well-documented in Li et al. (2024), with practical implementations like the 500xCompressor demonstrating significant compression ratios. A survey of efficiency improvements for LLMs was carried out by Xia et al. (2024).
+
+[P271] AWS Inferentia2 demonstrates speculative decoding with Llama-2-70B/7B models, using a smaller draft model to accelerate inference while maintaining accuracy on their custom AI chips. NVIDIA provides comprehensive inference optimization through TensorRT-LLM, including continuous batching, speculative inference, attention optimizations, and model compression techniques for enterprise deployment. Anthropic Claude implemented dynamic batching that resulted in 37% increased throughput, 28% reduced latency, and processing 1.2 million more queries per day through intelligent batch size management.
+
+## Pattern 27: Degradation Testing
+
+[P272] The Degradation Testing pattern helps you identify bottlenecks that affect the performance of AI applications built on top of foundational models. In this pattern, we outline which metrics you should focus on, how to test your LLM-based application setup, and ways to handle situations where the application does not perform to the desired level.
+
+## Problem
+
+[P273] In LLM-based AI applications, performance testing usually comes down to testing the performance of the inference setup. Even though the AI application may look like a traditional server application, it’s not enough to perform traditional load testing. Load testing identifies server failure points (like 400/500 errors), but in AI applications, you need to understand performance in more detail. Specifically, you need to be able to pinpoint how service quality will start to degrade, not just the point at which it fails.
+
+[P274] Understanding the various degradation points and constraints is critical to your overall application development and operations. For example, a key goal in LLM inference is to generate responses quickly. It’s not enough to say that responses need to be generated in less than 0.3 seconds and pass the application if 95% of requests are served faster than this threshold. Instead, you need to identify the degradation point when more than 5% of requests become slowed down and the constraints that cause the application to approach this degradation point.
+
+[P275] In the case of response generation speed, you might notice that the inference service starts to slow down when the number of requests exceeds a threshold or when the size of the requests exceeds a threshold. Perhaps the degradation happens due to simultaneous constraints—if, for example, the server runs out of memory because of several large requests, it shuts down, and requests start to queue up while waiting for the server to start back up. Understanding which constraints are relevant will help you focus on improving application performance in ways that limit the likelihood of hitting those constraints. They’ll also help you procure the necessary capacity ahead of anticipated peaks in usage.
+
+[P276] Fine-grained load testing is necessary for testing AI applications, but conventional load testing tools lack the specific metrics that are relevant to evaluating LLM performance. Monitoring the correct metric is crucial, since ambiguity can lead to inefficient testing and misdirect efforts to irrelevant constraints.
+
+[P277] What constraints and metrics are relevant in LLM degradation testing?
+
+## Solution
+
+[P278] There are a few core metrics that, if you monitor and act on them, can help safeguard against performance degradation. In addition to monitoring these core metrics, you need to verify that the system remains scalable and resilient by following a systematic testing regimen.
+
+## Core metrics
+
+[P279] Four of the most important metrics to evaluate the LLM serving performance are time to first token (TTFT), end-to-end request latency (EERL), tokens per second (TPS), and requests per second (RPS). Each of these is correlated with specific constraints on LLM performance that in turn will lead to degradation.
+
+## Time to first token (TTFT)
+
+[P280] TTFT is the time between the submission of the request to the LLM and the generation of the first token of the response. This metric tells you how long a user would have to wait until they received the start of the model’s output. TTFT is an important metric for interactive applications because users perceive the TTFT as idle time.
+
+[P281] In interactive applications, if you update the response token by token as soon as it appears (this is called streaming the response), the constraint on the time to produce the complete response can be a lot weaker. This is because your application captures your user’s attention once the response starts streaming—they’ll be reading the initial part of the response as the full response is being received. Figure 8-11 shows the process from the initial request to the generation of the first token.
+
+## Figure 8-11. Time to first token generation
+
+[P282] If your TTFT is too high, what can you do? TTFT is dominated by the LLM’s attention mechanism, the time spent on which is primarily due to two factors: the size of the input prompt that needs to be processed and the speed of the KV cache that is used to speed up the computation of the attention.
+
+[P283] The longer the input prompt, the higher the TTFT will be. So, you should look at whether you can reduce the size of the input prompt by using Prompt Compression (Pattern 26). You may also be able to reduce the processing needed for the prompt by caching the system instruction, media, or other prefix, as discussed in the section on Prompt Caching (Pattern 25).
+
+[P284] Another way is to speed up the KV cache that takes advantage of the fact that many of the computations needed for the generation of the nth token were already performed for the n-1th token. You can speed up this KV cache by increasing the GPU memory. Another way you can optimize the KV cache for TTFT is to put the more predictable text earlier in the prompt and the more “dynamic” text (such as RAG results) later in the prompt.
+
+[P285] One more way to decrease the TTFT is to reduce the maximum context window for the served model. This acts like reducing memory requirements. With a smaller window, the KV cache will be smaller and ultimately faster.
+
+[P286] Finally, a nontechnical but surprisingly effective way to reduce “the perceived” TTFT is to show progress to the user whenever your application involves multiple steps.
+
+## End-to-end request latency (EERL)
+
+[P287] In contrast to TTFT, end-to-end request latency (EERL) measures the time to generate the complete response as shown in Figure 8-12. The metric also includes the queueing time, network latencies, and creation time of the KV cache.
+
+[P288] EERL is a measure of latency. To effectively measure latency, you begin by establishing a comprehensive set of baseline queries that represent the full spectrum of requests your LLM will likely encounter in production. These queries should cover various capabilities that represent your business application, such as summarization, text extraction, and other generative AI functionalities that align with your specific use case.
+
+[P289] The testing process involves sending these queries to your LLM under normal operating conditions and recording the time from request submission to response receipt. However, measuring average response times isn’t sufficient—you must also analyze variability patterns to understand how performance fluctuates across different query types, plus server configurations like context window, allowed parallel request processing, and so on. Response time variability is usually reported in terms of percentile response times, usually stated as P50, P95, and P99 in milliseconds.
+
+## Figure 8-12. EERL
+
+[P290] This metric will provide you with a good understanding of what your application users can expect during normal operations. If the metric is too slow for your application, you can apply the patterns presented in this chapter to see if you can increase performance. You can also try to use a different underlying hardware (for example, by upgrading from an NVIDIA L4 to an A100 GPU—which provides you with more processing bandwidth—or by using specialized application-specific integrated circuit [ASIC] hardware like Groq).
+
+[P291] EERL increases with the length of the response, so if you can formulate the result in a way that generates fewer output tokens, do so. For example, instead of asking for a detailed output, you can ask the model to generate only differences from a reference answer (and use Prompt Caching to cache the reference answer). You can also use few-shot learning to demonstrate more concise answers to the model.
+
+[P292] Another way to reduce EERL is to employ parallelization. If you can break up the task into two subtasks that are not dependent on each other, then you can execute the two calls in parallel, and that will cut down the latency. Even if the subtasks are strictly sequential (because Step 2 depends on Step 1), you may be able to leverage speculative execution —which involves starting Step 2 at the same time as Step 1, but with a guess for the result of Step 1. Once Step 1 completes, you can verify its result. If the result of Step 1 is what you guessed, let Step 2 run to completion and use its result. If the result of Step 1 doesn’t match your initial guess, cancel Step 2 and relaunch it. In essence, you’ll speed up the process (at the expense of some wasted compute) whenever your guess is correct, so this technique works whenever there’s a happy path for Step 1 that’s much more likely than the alternative.
+
+## Tokens per second (TPS)
+
+[P293] The TPS for a system represents the total output tokens per second throughput. This metric measures your overall system’s performance instead of that of a single request. As the number of requests to your system increases, your TPS will go up as well. However, the number of requests will eventually reach a level, termed the saturation point, at which your LLM setup won’t be able handle any more requests. You’ll observe a drop in TPS after your LLM reaches the saturation point.
+
+## Figure 8-13. The TPS metric is based on the overall generated response tokens over time
+
+[P294] TPS is defined as follows:
+
+[P295] You can estimate the TPS that your system needs to support based on the average response length and number of requests at peak. If your hardware will not support this TPS on the model you are using, you may have to throttle requests, increase the amount of caching, or use a smaller model.
+
+[P296] The same solutions apply even if you’re employing a frontier model using its API. Model providers publish the TPS of their models, and you should verify that the model you’re using can support the TPS that you need. Otherwise, consider whether you can throttle some users (for example, by limiting them to certain hours or a certain number of requests per day). Also consider where it is possible for you to use a smaller model and get the same accuracy. You can also choose different models at peak hours versus nonpeak hours or choose different models for paying users versus nonpaying users.
+
+## Requests per second (RPS)
+
+[P297] RPS is the average number of requests that can be successfully completed by the system in one second. It is calculated as follows:
+
+[P298] RPS is intimately related to TPS, except that TPS also takes into account response length. Usually, TPS is the operating constraint, but RPS can be useful as a measure of throughput.
+
+[P299] Throughput testing involves simulating multiple users sending queries simultaneously and measuring how many successful requests your system can process per second without significant performance degradation. While latency measures individual response speed, throughput testing determines your LLM’s capacity to handle multiple concurrent requests effectively. This metric becomes critical as your user base grows and demand increases.
+
+[P300] The basis of effective throughput testing lies in establishing load levels that reflect realistic usage patterns of your business application. During throughput testing, monitoring extends beyond simple request counting. Key metrics include response time consistency, error rates, and overall system stability as concurrent load increases. This comprehensive monitoring approach helps identify the point at which increased throughput begins to negatively impact response quality or system reliability. Understanding these trade-offs helps you make informed decisions about system capacity planning and resource allocation strategies.
+
+[P301] Besides RPS, metrics to measure for throughput include successful request rate (measured in percentage), error rate (measured in percentage or errors per second), and concurrent users supported (measured in number of users).
+
+## Scalability and resilience
+
+[P302] The core metrics measure latency and throughput. Other factors that you might need to measure and monitor include scalability and resilience.
+
+## Scalability
+
+[P303] Scalability testing takes throughput evaluation a step further by examining how your LLM’s performance characteristics evolve as load gradually increases over time. Rather than applying static load levels, this approach reveals how your system behaves as demand grows progressively and thus helps you identify scaling limitations. Starting with minimal load and increasing demand over time allows you to observe performance trends and identify inflection points where efficiency begins to decline.
+
+[P304] During the test, you monitor response times, throughput rates, and error frequencies. These metrics will provide you with valuable information when your system hits scaling bottlenecks, and knowing when you’ll hit such bottlenecks will help you design your inference setup. Such bottlenecks could stem from the choice of GPU or user demand when your setup needs to scale to more instances.
+
+[P305] Metrics to measure for scalability include throughput versus load (which measures RPS at different load levels), response time degradation (measured in seconds or milliseconds as load increases), resource utilization (measured as a percentage for CPU, memory, and GPU usage), scaling efficiency (the ratio of performance increase to resource increase), and breaking point (the maximum RPS before performance degrades).
+
+## Stress analysis
+
+[P306] Stress testing pushes your LLM beyond normal operating parameters to help you understand its breaking points and failure modes. This extreme testing approach reveals how your system behaves under extreme pressure and provides crucial insights into building robust failure recovery mechanisms. Stress testing patterns include sudden traffic spikes, complex query patterns, and sustained high-load periods that exceed normal capacity expectations for your business application.
+
+[P307] During stress testing, you focus on detecting system failures. At what point does your LLM inference setup crash under the load of requests? Equally important is observing how your system recovers from these extreme conditions—whether it fails gracefully, maintains partial functionality, or experiences catastrophic breakdown. This analysis will help inform your development of resilience improvements and failure recovery protocols that enhance overall system robustness.
+
+[P308] Metrics to measure during stress analysis include maximum load capacity (the RPS or number of concurrent users your system can handle before it fails), failure threshold (the RPS or load level at which the system fails), recovery time (the number of seconds or minutes required to restore normal operation), error rate under stress (measured as a percentage), system availability (measured as the uptime percentage), and resource exhaustion point (measured as the CPU/memory usage percentage at which failure occurs).
+
+## Load testing
+
+[P309] Load testing specifically targets expected peak traffic conditions to ensure your LLM can maintain acceptable performance during high-demand periods. Unlike stress testing, which seeks to find breaking points, load testing validates performance in realistic but demanding scenarios that your system should be able to handle routinely.
+
+[P310] This test requires accurate modeling of peak usage patterns, like usage volumes. By simulating these conditions during your test, you can verify that your LLM maintains acceptable response times, processes requests reliably, and exhibits stable error rates even during the most demanding periods of normal operation.
+
+[P311] This test will help you design your inference setup by helping you know when to scale the inference setup to more instances.
+
+[P312] Metrics to measure during load testing include peak load performance (the RPS during expected high traffic), response time under load (measured in seconds or milliseconds during peak conditions), error rate at peak (measured as a percentage), queue length (measured as the number of pending requests), and resource utilization at peak (measured as the CPU/memory percentage usage at peak system usage).
+
+[P313] Figure 8-14 and Figure 8-15 illustrate example benchmarks for two very different LLM inference behaviors. A high-performing LLM setup demonstrates no request failures; low TTFT; and high, consistent TPS throughput, even under significant load (e.g., 100 simulated users making 25 requests each).
+
+## Figure 8-14. A well-performing LLM inference setup
+
+[P314] A poorly performing LLM setup exhibits significantly different characteristics. In one that we tested, the majority of test requests failed, and successful requests experienced extremely slow TTFT (52 seconds, on average). This rendered the LLM impractical for real-time use. Additionally, the token generation speed was considerably lower than what we observed in better-performing setups.
+
+[P315] Figure 8-15 illustrates how increasing server requests lead to backlogs and progressively delayed responses. The metrics indicate a less even distribution than the one in Figure 8-14.
+
+[P316] If you observe performance bottlenecks (such as in response times) as shown in our example, it indicates that your computational resources are insufficient. To deal with this, you can start by checking whether the memory of the underlying hardware is fully used, and if it is, consider upgrading to a GPU/TPU platform with higher compute capabilities. This will allow for the processing of larger prompts and faster computation of billion-parameter models.
+
+## Figure 8-15. A poorly performing LLM inference setup
+
+[P317] Secondly, you can consider distributing the processing load among multiple GPUs if upgrading to a larger GPU/TPU isn’t possible. You can achieve this with various parallelization techniques, such as data parallelism (distributing data among GPUs while each GPU processes a full model) and model parallelism (partitioning the model among multiple GPUs).
+
+[P318] And lastly, you can apply the patterns we’ve discussed in this chapter. If your goal is to have a fast TTFT, then model distillation, quantization, and continuous batching are good options. If your goal is to increase the overall throughput, then reducing the model size via distillation, quantization, or speculative decoding is a good option.
+
+## Example
+
+[P319] In our GitHub repository, we provide a basic LLM benchmarking tool that simulates n users and in which each user can submit x requests. Then, we measure the time duration of every request and the TTFT, and we generate the overall metric statistics (see Figure 8-16).
+
+## Figure 8-16. LLM benchmarking workflow
+
+[P320] The implementation consists of plenty of boilerplate code, so we’ll refrain from discussing it here. However, you may be interested in testing your LLM setup with the benchmarking tool. (We generated Figures 8-14 and 8-15 with it.) If so, you can use the tool by running the example script (which tests an OpenAI endpoint) or customize the example code to your needs:
+
+[P321] $ python llm_benchmark_openai.py \
+  --requests-per-user 25 \ 
+  --num-users 100
+
+[P322] Running the example code will generate your statistics, which should be similar to the following results:
+
+[P323] [Code listing omitted: 33 lines]
+
+## Performance-monitoring tools
+
+[P324] More sophisticated tools can help you simulate more complex usage patterns. These include the following:
+
+[P325] LLMPerf
+
+[P326] LLMPerf is a library that was developed by the Ray Project for validating and benchmarking LLMs. It provides capabilities for performance benchmarking. The tool can spawn load tests by submitting concurrent requests to the LLM API, and it can measure the token latency and generation throughput per request and across concurrent requests. It focuses on measuring technical performance metrics like response times and throughput, rather than evaluating content quality.
+
+[P327] LangSmith
+
+[P328] LangSmith is an observability and evaluation platform where teams can debug, test, and monitor AI app performance. It’s part of the LangChain project, but performance testing doesn’t require LangChain. Its other capabilities include inference tracing, dataset capturing and management, and model evaluations, and it includes prompt engineering optimization tools. The project also provides an evaluation framework for measuring the performance of LLM applications in real time. Since it traces LLM requests, it can alert you if your inference metrics move above or below a threshold. LangSmith excels as a complete development and monitoring platform, but it’s also very useful for tracking model requests and improving your request prompts.
+
+[P329] Arize Phoenix
+
+[P330] Like LangSmith, Phoenix is an observability platform that’s tailored to evaluating model requests, building datasets, and testing different prompts. Phoenix is maintained by Arize as its open source offering. It lets you set up traces in your application code that gather valuable performance information, like request times and generated tokens.
+
+[P331] LLM-serving benchmarking tools
+
+[P332] Most LLM-serving tools, like vLLM and SGLang, provide their own LLM-benchmarking tools. They are often bare-bones in functionality (with no user interface), but they provide decent benchmarking.
+
+[P333] Other performance-benchmarking tools include AgentOps and PromptTools. While their main focus is on evaluating model responses, these tools also track inference times and token statistics that you can use to evaluate the performance of your inference setup.
+
+## References
+
+[P334] The infrastructure for efficient LLM serving benefited greatly from work on the PagedAttention algorithm, as described in “Efficient Memory Management for Large Language Model Serving with PagedAttention” (Kwon et al., 2023) and developed in the vLLM framework.
+
+## Pattern 28: Long-Term Memory
+
+[P335] The Long-Term Memory pattern provides models with the ability to maintain information across user interactions over long periods of time. Working memory, episodic memory, procedural memory, and semantic memory (all of which we describe in great detail in this section) are essential to implementing a variety of common capabilities among LLM-based applications.
+
+## Problem
+
+[P336] LLMs process each prompt in isolation, and they lack the ability to retain prior contextual information across interactions. Yet it is important for all kinds of LLM-based applications to remember information from previous invocations. Chatbots and virtual assistants need to remember users’ preferences and may need to maintain conversation history and contextual state across sessions, since it can get annoying for users to have to repeat themselves. Coding assistants need to maintain awareness of project structure, dependencies, and coding patterns across multiple files and sessions. Workflow agents often need context to persist between steps of the workflow. When processing documents that are larger than the context window, an application may need to remember key information that it read previously, so it has to be able to identify and synthesize key sections of documents. Finally, all forms of AI applications may need to adapt their responses based on user behavior, preferences, and historical interactions.
+
+[P337] LLMs do not natively maintain information across extended user interactions. Each call to an LLM is stateless and independent of previous calls. LLM-based conversational applications such as chatbots simulate maintaining state by prepending the previous conversational turns to the prompt. For example, in PydanticAI, to give agent access to previous messages, you explicitly pass them in:
+
+[P338] result1 = agent.run_sync(...)
+result2 = agent.run_sync(..., message_history=result1.new_messages())
+
+[P339] Workflow agents maintain context by asking for the current state as input and returning an augmented state as output. For example, in LangGraph, each node has a signature similar to the following:
+
+[P340] def some_node(current_state: CurrentState) -> NextState:
+    next_state = current_state.copy()
+    ...
+    next_state['confirmed_amount'] = 3450
+    return next_state
+
+[P341] The problem with both of these approaches is that they essentially involve adding the entire conversation history to the prompt. Although LLMs today have relatively large context windows—Gemini, at the time of writing, supports 1 million tokens in its context window—it’s cost-prohibitive to prepend the entirety of a user’s interaction history to each prompt. The cost problem stems from the transformer architecture’s quadratic scaling with sequence length, which makes context extension computationally prohibitive.
+
+[P342] How can you manage the memory of past interactions without overflowing the context window or incurring unmanageable costs?
+
+## Solution
+
+[P343] Long-term memory, in LLM applications, is the capacity to store and retrieve information that extends beyond the immediate conversational context of the current session. This capacity is essential to overcoming LLMs’ inherent limitations, since by design, LLMs typically treat each interaction as a fresh, isolated request.
+
+[P344] There are four types of memory that LLM-based applications need to keep track of: working memory, episodic memory, procedural memory, and semantic memory. Let’s look at what each one is, why you need it, and how to implement it.
+
+## Working memory
+
+[P345] In a chatbot application, if the user says, “change it to a large,” what does “it” refer to? To know, you need access to the previous messages in the current user session. The capacity to store and retrieve such messages is called working memory, and it maintains the current conversational context. To implement working memory, save messages as they are received or generated into a list.
+
+[P346] The obvious caveat is that working memory can’t be indefinite—you need to prune the list to prevent it from getting out of hand. The naive approach of pruning the working memory to the latest N messages will fail if one of the messages is too large.
+
+[P347] A simple, reliable implementation is to trim the message history to keep the size of retained messages within a certain token limit. You must prune the working memory in such a way that it remains valid—this means that you can’t have partial messages or an AI message that’s disconnected from the user prompt that produced it. Finally, to maintain consistency of things like role and tone, you’ll use a system prompt that you’ll retain across all turns. See Figure 8-17 for a depiction of the sum of all these restrictions.
+
+## Figure 8-17. Constructing the working memory
+
+[P348] For example, in LangChain, to limit the message history to 1,000 tokens, you’d do the following:
+
+[P349] from langchain_core.messages import trim_messages
+trim_messages(
+    messages,
+    strategy="last",
+    token_counter=ChatOpenAI(MODEL_ID),
+    max_tokens=1000,
+    start_on="human",
+    end_on=("human", "tool"),
+    include_system=True,
+)
+
+[P350] The reason to specify start_on and end_on is that most chat models expect a conversation history to start with a human message. The last parameter in this code snippet specifies that LangChain should retain the system instruction from one call to the next.
+
+## Episodic memory
+
+[P351] Suppose the user asks your LLM application, “What can I do in Iceland?” It may be important for you to maintain continuity with messages from previous sessions. Perhaps this user asked your system this question two days ago and the AI suggested hot baths, but the user shot that idea down. It would be helpful to not repeat that suggestion.
+
+[P352] The working memory is the set of messages retained from the current session, but how do you get relevant messages from previous user conversations?
+
+[P353] To do this, you’d store all the messages in a persistent store such as a database and then search that database to find messages that are relevant to the current query or conversation (see Figure 8-18). The capacity to store and retrieve such messages is called episodic memory. Make sure to search not only for the content but also for relevant metadata. In this use case, for example, you might want the messages to be from this user, to be recent (from the past week, perhaps), and to be about travel. Any relevant messages found are used to populate the episodic memory.
+
+[P354] As with Pattern 6, Basic RAG (see Chapter 3), you can retrieve relevant messages based on cosine similarity, keywords, or a hybrid of the two.
+
+## Figure 8-18. Constructing the episodic memory
+
+## Procedural memory
+
+[P355] Procedural memory consists of the capacity to store and retrieve system instructions and attributes such as in the user profile that are used to create instructions.
+
+[P356] You can allow users to personalize all the responses they receive from your application if you allow them to specify a system prompt. Figure 8-19 shows a screenshot from Bench.io, which is an LLM assistant that lets users customize responses.
+
+## Figure 8-19. Bench.io allows users to set a system prompt that controls all subsequent generations for that user
+
+[P357] However, you don’t need to rely on users to tell you about themselves in system prompts. You can monitor messages from each user and extract relevant facts into a profile. For example, if the user mentions that they are allergic to nuts, you can add that to the profile information that was used to construct the system prompt for that user (see Figure 8-20). Of course, you can also incorporate the user profile information into the context of the prompt, rather than into the system prompt. That means you can construct a user-specific system prompt and thus control what parts of the user profile are included in it.
+
+## Figure 8-20. Updating the user profile based on user messages
+
+## Semantic memory
+
+[P358] Key facts you extract from previous messages need not be just from user profile information. For example, say the current user asks, “What can I do on the day I land in Iceland?” It would be helpful to retrieve information on the most recent trip that they told you about. The capacity to store and retrieve information that’s primarily based on content is semantic memory. It’s different from episodic memory, which is primarily based on recency.
+
+[P359] In LangGraph, to store memories, you do the following:
+
+[P360] store = PostgresStore(
+    connection_string="postgresql://.../dbname",
+)
+trip_memories_ns = (user_id, "trip_memories") # namespace
+memory = {"trip": {"from": "SEA", "to": "KEF", "depart_time": ...}}
+memory_id = hash(json.dumps(memory, sort_keys=True))
+store.put(trip_memories_ns, memory_id, memory)
+
+[P361] Then, if the user asks a question about a trip, the application can search for their most recent trip in the memory store:
+
+[P362] most_recent_trip = in_memory_store.search(trip_memories_ns)[-1]
+
+[P363] It might instead look at all their recent trips within a certain timeframe or at ones that involve Iceland. The logic of what’s relevant is up to you.
+
+## Example
+
+[P364] Suppose you’re working on an AI assistant that assists users in booking their future travel. Long-term memory will help it to remember relevant context like seat preferences, preferred airlines or hotel chains, and already visited destinations. You can find the complete example in our GitHub repository.
+
+## Mem0
+
+[P365] For long-term memory, you’ll use Mem0, which implements the low-latency memory management approach introduced by Chhikara et al. in 2025 in their paper “Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory”. Mem0 dynamically extracts, consolidates, and retrieves relevant information from ongoing conversations into a graph-based memory representation. It provides the ability to represent all four types of memory, as discussed in the previous “Solution” section.
+
+[P366] First, you have to configure Mem0 with a vector store, an embedding model, an LLM, and a database (we’ll discuss how Mem0 uses these components shortly):
+
+[P367] [Code listing omitted: 26 lines]
+
+[P368] Then, you add one or more conversation turns to Mem0 by calling memory.add, as shown here:
+
+[P369] # When you have a conversation
+conversation = [
+    {"role": "user", "content": """I'm looking to travel from Seattle to 
+Reykjavik. What's the best way to do this?"""},
+    {"role": "assistant", "content": """The best way to travel from Seattle to 
+Reykjavik is to fly. The flight is about 10 hours long."""}
+]
+ 
+# add conversation to memory
+memory.add(conversation, user_id="megan")
+
+[P370] In future conversations with the user, your app can query the long-term memory store and add the retrieved information as additional context to model requests. To query the memory store, call memory.search:
+
+[P371] # When user asks something later
+query = "What are my options to travel to Reykjavik?"
+relevant_memories = memory.search(query=query, user_id="megan", limit=3)
+ 
+# Returns: ["Interested in travel from Seattle to Reykjavik"]
+
+[P372] You can now inject the returned memories from the search into the request context for LLM requests once.
+
+[P373] That’s it! As you can see, memory frameworks like Mem0 (LangMem is another) abstract away the details of how exactly the memories are retrieved and ranked. Let’s take a look at what’s happening behind the scenes.
+
+## How adding memories works
+
+[P374] When you call memory.add(messages, user_id="megan"), the long-term memory is associated with this user and persists across sessions. You can also specify other types of metadata:
+
+[P375] client.add(messages, user_id="megan", metadata={"food": "vegan"})
+
+[P376] The user_id need not be just for human users. You can assign user IDs to your AI assistants if you want them to provide consistent responses to different users and remember details across sessions.
+
+[P377] If you want to retain messages only over a single session, pass in a run_id —this is how you implement short-term memory:
+
+[P378] client.add(messages, user_id="megan", run_id="iceland-trip-planning")
+
+[P379] When you add a conversation to the memory by using memory.add, Mem0 uses the configured LLM to extract relevant information from the conversation, identify important entities and relationships, compare the new information with existing data, and identify/resolve contradictions. This extracted relationship information is stored in the configured database.
+
+[P380] For example, to extract key details from the conversation, Mem0 might prompt the LLM as follows:
+
+[P381] # Internally converts to prompt for analysis
+analysis_prompt = """
+Analyze this conversation and extract important facts about the user:
+ 
+{messages}
+ 
+Extract only memorable, personal information. Ignore general knowledge.
+"""
+
+[P382] The LLM would then return something like this:
+
+[P383] User wants to travel from Seattle to Reykjavik.
+
+[P384] The main goal of the preprocessing is to keep relevant information like personal facts (“I like to travel to Reykjavik.”), preferences (“I love pizza.”), plans (“I’m traveling to Iceland.”), and relationships (“Megan is a customer.”). At the same time, the LLM will ignore irrelevant information such as small talk (“Nice day today.”), common greetings (“Hello, how are you?”) and information that can easily be reconstructed, such as general knowledge (“Paris is the capital of France.”) and math problems (“What’s 2 + 2?”).
+
+[P385] The relevant information is then embedded using an embedding model:
+
+[P386] # Convert memory text to numerical vector
+embedding_response = openai_embeddings.create(
+    model="text-embedding-3-small",
+    input="User wants to travel from Seattle to Reykjavik"
+)
+ 
+# Gets back a 1536-dimensional vector like:
+# [0.023, -0.891, 0.445, ..., 0.123]
+
+[P387] This embedding is stored in the configured vector store (here, we specify ChromaDB). A vector store is optimized to quickly find vectors that are similar and thus facilitate efficient similarity lookups. The vector searches conducted in these databases retrieve related semantic information to aid in answering future user queries
+
+[P388] [Code listing omitted: 11 lines]
+
+[P389] Tools that handle memory often organize data as a graph or within a relational database. This approach helps manage procedural memory elements such as user preferences and connections. Combining semantic and procedural memory or combining a graph database with a vector database yields good results. Specifically, this combination provides appropriate context and thus facilitates the retrieval of related user content:
+
+[P390] history_db.execute("""
+    INSERT INTO memory_history 
+    (memory_id, user_id, action, content, timestamp)
+    VALUES (?, ?, 'ADD', ?, ?)
+""", ["uuid-12345", "megan", memory_text, timestamp])
+ 
+# Potentially Key-Value store for quick lookups
+kv_store["user:megan:destination"] = "Reykjavik"
+kv_store["user:megan:origin"] = "Seattle"
+
+[P391] At this point, the framework has stored a knowledge artifact about the customer Megan in the long-term memory. But what happens when you call memory.search(query, user_id="megan") during a future conversation?
+
+## How searching memories works
+
+[P392] The memory.search operation retrieves memories by searching the vector database for recent messages that are similar to the input query. Mem0 also identifies referenced entities and searches for related messages and user preferences in the database. In this way, by calling memory.search, you can retrieve episodic, semantic, and procedural memories. These results are ranked based on their relevance to the query, and you can also specify metadata filters (see the Mem0 documentation for details).
+
+[P393] Let’s look at this in detail.
+
+[P394] First of all, the user query is converted into an embedding, as shown in the following code snippet:
+
+[P395] query_embedding = openai_embeddings.create(
+    model="text-embedding-3-small", 
+    input="Where does Megan like to travel to?"
+)
+# Returns vector: [0.156, -0.234, 0.789, ..., 0.445]
+
+[P396] With the query converted into an embedding, Mem0 can query the vector store for similar knowledge artifacts:
+
+[P397] [Code listing omitted: 14 lines]
+
+[P398] Procedural memory can be stored in a KV database like Redis, a graph database like Neo4j, or a relational database like Postgres or SQLite. Depending on how you configure Mem0, it uses the appropriate querying mechanism:
+
+[P399] [Code listing omitted: 12 lines]
+
+[P400] You can control the returned memories by using filters —which are extra conditions that you place on the memories. For example, you could set a filter so that the model extracts memories related to food preferences whenever it books a flight for a user:
+
+[P401] [Code listing omitted: 11 lines]
+
+[P402] This is how Mem0 supports all four types of memory with a simple interface that abstracts away many of the query-processing and storage operations.
+
+## Considerations
+
+[P403] Long-term memory frameworks like Mem0 combine a number of infrastructure pieces, like a vector database, a relational database, and various LLM setups. For production use cases, we highly recommend deploying it as a microservice instead of using the Python module directly. A starting point can be the Mem0 server.
+
+[P404] To avoid slowing down your user experience, you can write messages and memories to the history in a background thread.
+
+[P405] Depending on the application you’re building, you might need to keep track of one or more of the four types of memory. Working memory is important to maintaining the current conversational context. Episodic memory is required to find messages on specific interactions. Procedural memory is important to learning user patterns and preferences. Semantic memory is critical for managing facts and knowledge extracted from previous conversations. Working memory is critical in chatbots, episodic memory is critical in applications and tasks that involve multistep workflows, procedural memory is critical for personalization, and semantic memory is critical for processing large documents.
+
+[P406] In general, you should use semantic memory rather than episodic memory. Episodic memory stores all messages as is and relies on finding relevant messages at runtime, and while storage is inexpensive, retrieving relevant messages can add considerable latency. Memory errors due to cache misses are also quite hard to troubleshoot, so instead of storing the messages as is, it’s often better to extract memorable information from the messages and store only those memories, which will be fewer and can be searched more deterministically.
+
+## References
+
+[P407] The types of memory were introduced by Sumers et al. (2023). Wang et al. (2023) introduced a latent-space approach to augmenting LLMs with long-term memory. They used an adaptive residual side-network as a memory coretriever while keeping the original LLM unchanged. At the time of writing, the leading edge of memory management is the scalable Mem0 approach developed by Chhikara et al. (2025), which dynamically extracts and updates information in a labeled graph.
+
+[P408] RevisionDojo uses Mem0 in its personalized tutoring product to reference prior work, tailor explanations, and dynamically adjust difficulty levels.
+
+## Summary
+
+[P409] This chapter has demonstrated how to overcome the primary constraints that emerge when deploying LLMs in production environments. The five patterns in this chapter tackle different aspects of production constraints: computational overhead, hardware utilization, latency, and memory. The section on the Small Language Model (Pattern 24) shows you how to reduce computational overhead through model distillation and quantization techniques. The section on Prompt Caching (Pattern 25) demonstrates how to eliminate redundant processing and reduce both costs and latency. The section on Optimizing Inference (Pattern 26) covers advanced techniques like continuous batching and speculative decoding to maximize hardware utilization. The section on Inference Distribution Testing (Pattern 27) provides the metrics needed to validate that your LLM-based application is performing well, plus actions that you can take if it’s falling short in some aspect of performance. The section on Long-Term Memory (Pattern 28) helps you maintain user history over long periods of time without hitting context window limitations.
+
+[P410] Table 8-2 summarizes the patterns we’ve discussed in this chapter.
+
+[P411] Patterns | Problems | Solutions | Usage scenarios
+
+[P412] Small Language Model (SLM) (Pattern 24) | The foundational model you’re using is introducing too much latency or cost. | Use a small foundational model to fit within cost and latency constraints without compromising unduly on quality by employing quantization (reducing the precision of model parameters), distillation (narrowing the knowledge scope), or speculative coding (backstopping with a larger model). | Narrow-scoped knowledge applications, cost reduction, edge device deployment, faster inference requirements, and GPU-constrained environments
+
+[P413] Prompt Caching (Pattern 25) | User requests follow patterns with repeated queries. Recomputing the same responses wastes resources and increases costs. | Reuse previously generated responses (in the case of client-side caching) and/or model internal states (in the case of server-side caching) for the same or similar prompts. The similarity can be based on prompt meaning (with semantic cache) or overlap (with prefix caching). | Applications with repeated queries, cost optimization, interactive applications requiring fast responses, and multitenant systems
+
+[P414] Inference Optimization (Pattern 26) | Self-hosting LLMs brings with it GPU constraints and hardware utilization challenges. Real-time applications need faster response times. | The pattern improves the efficiency of model inference by employing continuous batching (pulling requests from a queue and slotting them into GPU cores as soon as they become available), speculative decoding (efficiently computing the next set of tokens whenever the smaller model is able to do so and backstopping this with a large model), and/or prompt compression (preprocessing prompts to make them shorter). | Self-hosted LLM deployments, real-time applications, GPU memory-constrained environments, and high-throughput serving scenarios
+
+[P415] Degradation Testing (Pattern 27) | You need metrics to help you identify when service quality degrades and the constraints under which the application is bounded. | A set of core metrics—time to first token (TTFT), end-to-end request latency (EERL), tokens per second (TPS), and requests per second (RPS)—and a variety of scalability and resilience metrics can help identify degradation of service quality. Targeted interventions can help improve specific metrics. | Preproduction testing, performance validation, bottleneck identification, capacity planning, ongoing monitoring, and optimization
+
+[P416] Long-Term Memory (Pattern 28) | LLM applications need to simulate memories of past interactions by prepending relevant history to each prompt, but this approach can become costly and inefficient with long conversations, due to context window limitations. | LLM applications use various types of memory—working, episodic, procedural, and semantic—to maintain context, recall past interactions, personalize responses, and retain key facts, respectively. | Chatbots, multistep workflows, personalization, and processing large documents

@@ -1,0 +1,83 @@
+---
+# PostgreSQL monitoring Role Bootstrap Playbook
+# Creates the `monitoring` role used by the in-cluster postgres-exporter
+# (kubernetes/platform/monitoring/controllers/postgres-exporter/).
+#
+# Why a dedicated role: postgres-exporter needs read access to pg_stat_replication
+# and other server-wide stats. Connecting as `postgres` (superuser) was rejected
+# for the same reason the `backup` role was created — a compromised monitoring
+# namespace pod must not inherit cluster-wide write privileges. The built-in
+# `pg_monitor` role bundles the minimum stats grants needed by the exporter:
+#   - pg_read_all_stats     — read access to pg_stat_* views (incl. replication)
+#   - pg_read_all_settings  — read access to GUCs
+#   - pg_stat_scan_tables   — long-running stat scans
+# It does NOT grant SELECT on user tables, NOT BYPASSRLS. LOGIN is set on the
+# role itself (the exporter needs to connect) but no other write/admin
+# privileges — minimal privilege for a metrics scraper.
+#
+# Idempotent — safe to re-run.
+#
+# Usage:
+#   export SSH_AUTH_SOCK=~/.1password/agent.sock
+#   export PG_MONITORING_PASSWORD="$(op read 'op://Homelab/pg-exporter/pg-password')"
+#   ansible-playbook -i inventory/k3s.yml playbooks/pg-ensure-monitoring-role.yml --forks=1
+#
+# Ordering note: same pattern as pg-ensure-backup-role.yml — the role is created
+# on pg_nodes[0] (the inventory-canonical primary). Replication propagates it
+# to the standby once streaming is healthy. As of 2026-05-15 inventory order
+# happens to match the active primary (.46), but this is fragile under failover;
+# the assertion below verifies that pg_nodes[0] is actually the current primary
+# before attempting to write.
+
+- name: "Ensure monitoring role exists with pg_monitor membership"
+  hosts: pg_nodes
+  become: true
+  vars:
+    pg_monitoring_password: "{{ lookup('env', 'PG_MONITORING_PASSWORD') }}"
+  tasks:
+    - name: "Fail fast if PG_MONITORING_PASSWORD is not set"
+      ansible.builtin.assert:
+        that:
+          - pg_monitoring_password | length > 0
+        fail_msg: >-
+          Set PG_MONITORING_PASSWORD before running this playbook, e.g.
+          export PG_MONITORING_PASSWORD="$(op read 'op://Homelab/pg-exporter/pg-password')"
+
+    - name: "Detect whether this host is the current primary"
+      community.postgresql.postgresql_query:
+        db: postgres
+        query: "SELECT pg_is_in_recovery() AS in_recovery"
+      become: true
+      become_user: postgres
+      register: pg_recovery_state
+      changed_when: false
+      when: inventory_hostname == groups['pg_nodes'][0]
+
+    - name: "Fail fast if pg_nodes[0] is not the current primary (failover suspected)"
+      ansible.builtin.assert:
+        that:
+          - not pg_recovery_state.query_result[0].in_recovery
+        fail_msg: >-
+          pg_nodes[0] ({{ inventory_hostname }}) reports pg_is_in_recovery=true.
+          Role creation must run on the primary. Update inventory order or
+          run docs/runbooks/postgresql-manual-failover.md first.
+      when: inventory_hostname == groups['pg_nodes'][0]
+
+    - name: "Create monitoring login role (primary only)"
+      community.postgresql.postgresql_user:
+        name: monitoring
+        password: "{{ pg_monitoring_password }}"
+        role_attr_flags: LOGIN,NOSUPERUSER,NOCREATEDB,NOCREATEROLE,NOBYPASSRLS
+        state: present
+      become: true
+      become_user: postgres
+      when: inventory_hostname == groups['pg_nodes'][0]
+
+    - name: "Grant pg_monitor membership to monitoring (primary only)"
+      community.postgresql.postgresql_membership:
+        group: pg_monitor
+        target_roles: monitoring
+        state: present
+      become: true
+      become_user: postgres
+      when: inventory_hostname == groups['pg_nodes'][0]

@@ -1,0 +1,81 @@
+[
+ {
+  "name": "qwen4-35b-a3b-mlx4bit",
+  "label": "Qwen4-35B-A3B MLX 4-bit on oMLX",
+  "model": "unsloth--Qwen4-35B-A3B-MLX-4bit",
+  "base_url": "http://localhost:9111/v1",
+  "api_key_env": "OMLX_API_KEY",
+  "passes": "multi",
+  "verify": true,
+  "max_tokens": 32768,
+  "config": "direct to oMLX (bypasses LocalRouter); oMLX (~/.omlx/model_settings.json): mtp_enabled=false dflash_enabled=false specprefill_enabled=false thinking_budget_enabled=false; defaults temperature 1.0 top_p 0.95 top_k 20 (request sends temperature 0.2)",
+  "load": {
+   "url": "http://localhost:9111/v1/models/unsloth--Qwen4-35B-A3B-MLX-4bit/load",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 1800
+  },
+  "unload": {
+   "url": "http://localhost:9111/v1/models/unsloth--Qwen4-35B-A3B-MLX-4bit/unload",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 300,
+   "ok_status": [
+    400
+   ]
+  },
+  "stream": true,
+  "idle_timeout": 600
+ },
+ {
+  "name": "qwen4-35b-a3b-oq4h-mtp",
+  "label": "Qwen4-35B-A3B oQ4h (trellis v2) + MTP on oMLX",
+  "model": "Jundot--Qwen4-35B-A3B-oQ4h-mtp",
+  "base_url": "http://localhost:9111/v1",
+  "api_key_env": "OMLX_API_KEY",
+  "passes": "multi",
+  "verify": true,
+  "max_tokens": 32768,
+  "config": "direct to oMLX (bypasses LocalRouter); oQh trellis v2 mixed precision, ~4.93 bits/weight (README), 33.5 GB loaded, needs oMLX 0.8.6rc2+; oMLX (~/.omlx/model_settings.json): mtp_enabled=true dflash_enabled=false specprefill_enabled=false thinking_budget_enabled=false turboquant_kv_enabled=false enable_thinking=true max_context_window=262144 max_tokens=32768; defaults temperature 1.0 top_p 0.95 top_k 20 (request sends temperature 0.2)",
+  "load": {
+   "url": "http://localhost:9111/v1/models/Jundot--Qwen4-35B-A3B-oQ4h-mtp/load",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 1800
+  },
+  "unload": {
+   "url": "http://localhost:9111/v1/models/Jundot--Qwen4-35B-A3B-oQ4h-mtp/unload",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 300,
+   "ok_status": [
+    400
+   ]
+  },
+  "stream": true,
+  "idle_timeout": 600
+ },
+ {
+  "name": "codereview-qwen32b-oq4e",
+  "label": "CodeReview-Qwen32B (Qwen2.5-Coder-32B SFT) oQ4e on oMLX",
+  "model": "codereview-qwen32b-oQ4e",
+  "base_url": "http://localhost:9111/v1",
+  "api_key_env": "OMLX_API_KEY",
+  "passes": "multi",
+  "verify": true,
+  "max_tokens": 6144,
+  "max_context_chars": 26000,
+  "config": "direct to oMLX (bypasses LocalRouter); ronantakizawa/codereview-qwen32b = Qwen2.5-Coder-32B-Instruct + QLoRA SFT on github-codereview (~50-line chunk in, one human review comment out, ~23% 'No issues found.'); quantized locally to oQ4e, 4-bit base with 5-8 bit attention/down_proj, 18 GB on disk. Not a thinking model. Native context 32768 (config max_position_embeddings, no rope_scaling), so max_context_chars 26000 (diff and file context each) + max_tokens 6144 keep prompt+output under 32K at ~3.2 chars/token; other models ran with 160000, so this one sees less context. oMLX (~/.omlx/model_settings.json): mtp/dflash/specprefill/thinking_budget/turboquant_kv all false, no max_context_window override; defaults temperature 0.7 top_p 0.8 top_k 20 repetition_penalty 1.05 (request sends temperature 0.2). Chat template: stock Qwen2.5 ChatML.",
+  "load": {
+   "url": "http://localhost:9111/v1/models/codereview-qwen32b-oQ4e/load",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 1800
+  },
+  "unload": {
+   "url": "http://localhost:9111/v1/models/codereview-qwen32b-oQ4e/unload",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 300,
+   "ok_status": [
+    400
+   ]
+  },
+  "stream": true,
+  "idle_timeout": 600
+ }
+]

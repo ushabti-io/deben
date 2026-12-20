@@ -1,0 +1,15 @@
+[Unit]
+Description=Hourly Tailscale node state probe
+
+[Timer]
+# Hourly with a little jitter. Cheap (one `tailscale status --json`), and the
+# point is latency: PveTailscaleLoggedOut should fire within the hour of a
+# node logging out and clear within the hour of a re-auth, independent of the
+# weekly cert renewal tick.
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+Unit=pve-tailscale-probe.service
+
+[Install]
+WantedBy=timers.target

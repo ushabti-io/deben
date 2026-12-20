@@ -1,0 +1,221 @@
+[
+ {
+  "id": "locus#33@77554f6e49",
+  "github": "Nano-Nimbus/locus",
+  "repo": "~/git/nano-nimbus/locus",
+  "pr": 33,
+  "title": "feat(mcp): add SSE transport with Bearer auth for remote deployments",
+  "merged": true,
+  "base": "6702cbb1a45df9930b0f713ff94e9d4cbf78587f",
+  "head": "77554f6e49ba04ceb8f2e63a1602ccde61734677",
+  "expected": [
+   {
+    "file": "locus/mcp/main.py",
+    "line": 104,
+    "author": "gemini-code-assist[bot]",
+    "description": "![security-critical](https://www.gstatic.com/codereviewagent/security-critical.svg) ![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nEnabling the SSE transport exposes the MCP server to the network. The `memory_search` tool (defined in `locus/mcp/server.py`) is vulnerable to argument injection because it passes the user-supplied `query` directly to the `ripgrep` (`rg`) command without using the `--` separator. An attacker can provide a query starting with a hyphen (e.g., `--pre=curl...`) to execute arbitrary commands on the server. Although the vulnerability resides in `server.py`, it is made exploitable over the network by this change. To remediate, modify `locus/mcp/server.py` to use the `--` separator: `subprocess.run([\"rg\", ..., \"--\", query, str(search_root)], ...)`.",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876454246",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed in d093f28 \u2014 added `\"--\"` before `query` in the `rg` invocation in `server.py`. This applies to both stdio and SSE transports."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "locus/mcp/main.py",
+    "line": 116,
+    "author": "gemini-code-assist[bot]",
+    "description": "![security-high](https://www.gstatic.com/codereviewagent/security-high-priority.svg) ![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nThe `SSE` server defaults to binding to `0.0.0.0` (all interfaces) and runs without authentication if `LOCUS_API_KEY` is not set. This is a dangerous default configuration, exposing the server's file read and write capabilities to the network. It is highly recommended to default the bind address to `127.0.0.1` and require an API key for network-accessible transports. Additionally, consider defining default values as module-level constants for better maintainability.\n\n```suggestion\n        host = os.environ.get(\"FASTMCP_HOST\", \"127.0.0.1\")\n```",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876454249",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed in d093f28 \u2014 default changed to `127.0.0.1`. Callers deploying over the network (e.g. K8s) must set `FASTMCP_HOST=0.0.0.0` explicitly. The unauthenticated warning is kept for local dev convenience."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "locus/mcp/main.py",
+    "line": 43,
+    "author": "gemini-code-assist[bot]",
+    "description": "![security-medium](https://www.gstatic.com/codereviewagent/security-medium-priority.svg) ![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nThe `BearerAuthMiddleware` uses a standard string comparison (`!=`) to validate the API key, which is vulnerable to timing attacks. An attacker could potentially brute-force the API key by measuring response times. It's crucial to use a constant-time comparison function like `secrets.compare_digest` to mitigate this risk.\n\n```suggestion\n            import secrets\n        if not secrets.compare_digest(auth, f\"Bearer {self._key}\"):\n```",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876454264",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed in d093f28 \u2014 switched to `secrets.compare_digest(auth, f\"Bearer {self._key}\")`."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "Dockerfile",
+    "line": 2,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nHardcoding the `locus-mcp` package version (`0.6.2`) directly in the `Dockerfile` can make it less flexible. For future updates, this line will need to be manually changed. Consider using a build argument to pass the version or a more flexible version specifier (e.g., `locus-mcp>=0.6.2`) if exact version pinning isn't strictly required for the Docker image build process, allowing for easier updates without modifying the Dockerfile itself.\n\n```\nARG LOCUS_MCP_VERSION=\"0.6.2\"\nRUN pip install --no-cache-dir \"locus-mcp==${LOCUS_MCP_VERSION}\"\n```",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876454270",
+    "valid": false,
+    "replies": [
+     "EDKarlsson: Done in d093f28 \u2014 added `ARG LOCUS_MCP_VERSION=\"0.6.2\"` so the version can be overridden at build time with `--build-arg LOCUS_MCP_VERSION=x.y.z`."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "locus/mcp/main.py",
+    "line": 54,
+    "author": "Copilot",
+    "description": "For a 401 response, it\u2019s standard to include a `WWW-Authenticate: Bearer` header so clients understand how to authenticate (RFC 7235). Adding it here will improve interoperability with generic HTTP clients and tooling.\n```suggestion\n                \"headers\": [\n                    [b\"content-type\", b\"text/plain\"],\n                    [b\"www-authenticate\", b'Bearer realm=\"locus-mcp\"'],\n                ],\n```",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876470267",
+    "valid": false,
+    "replies": [
+     "EDKarlsson: Fixed in f50c93a \u2014 added `WWW-Authenticate: Bearer realm=\"locus-mcp\"` to the 401 response headers."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "locus/mcp/main.py",
+    "line": 117,
+    "author": "Copilot",
+    "description": "`int(os.environ.get('FASTMCP_PORT', '8000'))` will raise `ValueError` on a misconfigured env var and crash with a traceback. Consider validating `FASTMCP_PORT` and failing with a clear log message / clean exit (or falling back to the default).\n```suggestion\n        port_str = os.environ.get(\"FASTMCP_PORT\")\n        if port_str is None:\n            port = 8000\n        else:\n            try:\n                port = int(port_str)\n            except ValueError:\n                log.error(\n                    \"Invalid FASTMCP_PORT value %r; must be an integer. Falling back to 8000.\",\n                    port_str,\n                )\n                port = 8000\n```",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876470280",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed in f50c93a \u2014 wrapped in try/except; logs an error and falls back to 8000 on invalid input."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "locus/mcp/main.py",
+    "line": 119,
+    "author": "Copilot",
+    "description": "`uvicorn.run(...)` will apply Uvicorn\u2019s default logging configuration unless overridden, which can conflict with the earlier `logging.basicConfig(..., force=True)` formatting/levels. Consider passing `log_config=None` and mapping `args.log_level` through to Uvicorn\u2019s `log_level` so logs remain consistent between transports.\n```suggestion\n        uvicorn.run(app, host=host, port=port, log_config=None, log_level=args.log_level.lower())\n```",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876470302",
+    "valid": false,
+    "replies": [
+     "EDKarlsson: Fixed in f50c93a \u2014 passing `log_config=None, log_level=args.log_level.lower()` to `uvicorn.run()` so it defers to the basicConfig handler."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "Dockerfile",
+    "line": 2,
+    "author": "Copilot",
+    "description": "This Dockerfile installs a fixed version from PyPI (`locus-mcp==0.6.2`), so building the image from this repo won\u2019t include local changes unless they\u2019ve already been published. If you expect users to build from source (or for CI to validate the image), consider copying the repo into the image and installing with `pip install .`, or add an `ARG` for the version so it\u2019s explicit and configurable.\n```suggestion\nARG LOCUS_MCP_VERSION=0.6.2\nRUN pip install --no-cache-dir \"locus-mcp==${LOCUS_MCP_VERSION}\"\n```",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876470318",
+    "valid": false,
+    "replies": [
+     "EDKarlsson: Already addressed in d093f28 via the Gemini feedback \u2014 `ARG LOCUS_MCP_VERSION` is now in the Dockerfile. The PyPI-install approach is intentional: the image is meant for deployment of published releases, not for building from local source."
+    ],
+    "file_changed_later": true,
+    "hint": "likely noise"
+   },
+   {
+    "file": "locus/mcp/main.py",
+    "line": 46,
+    "author": "Copilot",
+    "description": "`__call__` treats both HTTP and WebSocket scopes as requiring auth, but on auth failure it calls `_reject()` which only sends an HTTP 401 and does nothing for `scope['type'] == 'websocket'`. This will leave unauthorized WebSocket connections hanging. Either remove `\"websocket\"` from the auth check, or implement a proper `websocket.close` response (e.g., 4401/1008) in `_reject()`.",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876470329",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Fixed in f50c93a \u2014 scoped the auth check to `scope[\"type\"] == \"http\"` only. FastMCP SSE uses plain HTTP (not the WebSocket protocol), so there's no WebSocket traffic to guard here; dropping it from the check avoids the unauthenticated-connection-hanging problem without needing a WebSocket close fram"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "locus/mcp/main.py",
+    "line": 44,
+    "author": "Copilot",
+    "description": "The bearer token check is a direct string equality on the full `Authorization` header value. Consider parsing it (scheme + token), treating the scheme as case-insensitive per RFC, and using `secrets.compare_digest` for the token comparison to avoid timing side-channels.",
+    "url": "https://github.com/Nano-Nimbus/locus/pull/33#discussion_r2876470348",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Already addressed in d093f28 \u2014 `secrets.compare_digest()` is now used for the comparison."
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   }
+  ],
+  "head_of_pr": "f50c93ab260edeb03409c33460a07d5abef3e945"
+ },
+ {
+  "id": "writ#39@10cd27247e",
+  "github": "EDKarlsson/writ",
+  "repo": "~/git/ai-workspace/projects/writ",
+  "pr": 39,
+  "title": "fix: refuse a .writ/ symlink named through another case (F1)",
+  "merged": true,
+  "base": "6d3ac0b237a168dd123d7407805e207fcdeae9df",
+  "head": "10cd27247ee5973468ca775631b2351981a7aa66",
+  "expected": [
+   {
+    "file": "crates/writ/src/store/mod.rs",
+    "line": 399,
+    "author": "Copilot",
+    "description": "`stored_name` (and the `file_name` handling here) cannot change the result of `in_store` in any state the store can reach, yet it costs a full `read_dir` scan of the link's folder every time `resolve_target` meets a symlink outside `.writ/`.\n\n`link` is known to be a symlink, and `store` canonicalizes to a real directory. `folder.join(name).starts_with(store)` therefore differs from `folder.starts_with(store)` only when `folder.join(name)` equals the canonical store. That would make the link the store itself, a symlinked `.writ`, which is not possible here. `Workspace::at` refuses a symlinked `.writ` through `guard` before any `resolve_target` call. In that case `canonicalize(store)` would follow the link and the comparison would miss anyway. The only other path is the fallback when `canonicalize(store)` fails, which is the same dangling-`.writ` case that `guard` already refuses.\n\nThe doc comment says the name is \"taken as its folder holds it\", which suggests it matters for the `.WRIT` bug, but the `.WRIT` fix comes entirely from canonicalizing the folder. Dropping `stored_name` removes about 25 lines of case-folding logic and a per-symlink directory scan, which can be large for a big output folder. Optional: if the name comparison is kept deliberately, add a test where it decides the outcome.",
+    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899281",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Agreed, fixed in f49463a. `in_store` and `stored_name` are gone, along with the directory scan. The walk now recognizes the store under another spelling once, when the component is added (`store_spelling`): if it matches `.writ` up to ASCII case and canonicalizes to the store, it is replaced by the "
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "crates/writ/src/store/mod.rs",
+    "line": 400,
+    "author": "Copilot",
+    "description": "This fixes only the symlink check. `walk` still returns the path as spelled, so on a case-insensitive file system a target written as `.WRIT/...` keeps that spelling in `resolve_target`'s result. Other checks that compare the resolved target against `self.dir()` as written still miss it, even though `.WRIT` is the store there.\n\nIn `written.rs`, `write_files` does `place.target.strip_prefix(&self.briefs_dir())` to find a target in another brief's folder (`refused_path`, SDD \u00a73.2 Paths and Lock). For `<root>/.WRIT/briefs/<other-id>/docs/SOW-01.md` that returns `Err`, so the other-brief refusal is skipped. The write then lands in another brief's folder while only this brief's lock is held. `any_shared` and the recorded path have the same mismatch. I read this from the code and did not run it on a case-insensitive file system.\n\nThe PR text says the uppercase brief-id variant could not be reproduced, but this `.WRIT` prefix variant has the same root cause as F1. Either normalize the case of the store prefix once in `walk`/`resolve_target` (for example, rewrite a leading component that matches the store by real path to the store's own spelling), so every later comparison sees `.writ`, or add a case-insensitive-FS test showing the other-brief check holds for `.WRIT`.",
+    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899308",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Right, and fixed by the same change in f49463a. `walk` now returns the store's own spelling, so `strip_prefix(&self.briefs_dir())`, `any_shared` and the recorded path all see `.writ`. I also fixed the brief-ID variant on the same line: a folder name is now parsed as the ID it spells in lower case, s"
+    ],
+    "file_changed_later": true,
+    "hint": "likely valid"
+   },
+   {
+    "file": "crates/writ/src/store/mod.rs",
+    "line": 425,
+    "author": "Copilot",
+    "description": "Rule 5 (tests must not depend on one machine) and rule 6 (six targets): the new logic is only exercised by a test that returns early on a case-sensitive file system. This is the macOS/Windows-only integration test, which skips when `.WRIT` is not the store. On the Linux targets (4 of the 6), nothing runs the new `in_store` fallback or `stored_name`. The macOS jobs run it on `main` only, so a macOS regression would not show on the PR.\n\n`stored_name` has four branches that nothing tests directly: the exact match, a single entry differing in case, several entries differing in case (falls back to `name`), and none. The fail-closed branch in `in_store` (folder cannot be resolved, so it returns `true`) is untested too. All of these can be covered by platform-independent unit tests in the existing `mod tests` of this file, using a temp folder with entries like `Docs` and `docs`, and none depends on the file system's case rules.",
+    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899322",
+    "valid": true,
+    "replies": [
+     "EDKarlsson: Covered in f49463a. Three unit tests in `store/mod.rs` run on every OS, the four Linux targets included:\n\n- the store and other names are left as they are;\n- a folder of the same name elsewhere (another project's `.writ`, or a distinct `.WRIT` on a case-sensitive file system) is left alone;\n- the st"
+    ],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   }
+  ],
+  "head_of_pr": "2b0096ce5685964bdf589637de85527b4bfdf2e6"
+ },
+ {
+  "id": "ffxiv-live-map#19@47eb61ed59",
+  "github": "EDKarlsson/ffxiv-live-map",
+  "repo": "~/git/github/ffxiv/ffxiv-live-map",
+  "pr": 19,
+  "title": "feat(ui): first-run empty-state prompt to change zones (#11)",
+  "merged": true,
+  "base": "081f2f3cf0301fb4e1df7e9bc7549a616bbf6cfc",
+  "head": "47eb61ed598aa06eda4637388e52c880d0e84fc3",
+  "expected": [
+   {
+    "file": "public/src/core/ws.js",
+    "line": 45,
+    "author": "gemini-code-assist[bot]",
+    "description": "![medium](https://www.gstatic.com/codereviewagent/medium-priority.svg)\n\nCalling `renderEmptyState()` on every single WebSocket message is inefficient because `pos` messages are sent at a very high frequency as the player moves. Since `state.playerMap` is only updated when a new zone or state is loaded (via `handleZone`), we only need to re-evaluate the empty state when receiving `state` or `zone` messages.\n\n```javascript\n\t\t// Only re-evaluate the first-run prompt when a message can actually populate state.playerMap (via handleZone).\n\t\t// This avoids redundant DOM queries and checks on high-frequency \"pos\" messages.\n\t\tif (msg.type === \"state\" || msg.type === \"zone\") {\n\t\t\trenderEmptyState();\n\t\t}\n```",
+    "url": "https://github.com/EDKarlsson/ffxiv-live-map/pull/19#discussion_r3410194415",
+    "valid": true,
+    "replies": [],
+    "file_changed_later": true,
+    "hint": "maybe (file changed later)"
+   }
+  ],
+  "head_of_pr": "745695b8853ed9b1c2f9e6d9e810ba2445d89cee"
+ }
+]

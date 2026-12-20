@@ -1,0 +1,29 @@
+[
+ {
+  "name": "probe-27b-stream",
+  "label": "Qwen3.8-27B UD-Q8_K_XL GGUF on oMLX/Splash",
+  "base_url": "http://localhost:3625/v1",
+  "api_key_env": "REVIEW_API_KEY",
+  "model": "Qwen3.8-27B-UD-Q8_K_XL",
+  "passes": [
+   "general"
+  ],
+  "verify": false,
+  "max_tokens": 32768,
+  "config": "engine: Splash via oMLX (GGUF), DFlash2 draft always on (incoai/Qwen3.8-27B-DFlash2, required by Splash); oMLX (~/.omlx/model_settings.json): mtp_enabled=False dflash_enabled=False dflash_draft_model=None specprefill_enabled=False thinking_budget_enabled=False external_engine=None max_context_window=None; defaults temperature 1.0 top_p 0.95 top_k 20 (request sends temperature 0.2)",
+  "load": {
+   "url": "http://localhost:9111/v1/models/Qwen3.8-27B-UD-Q8_K_XL/load",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 1800
+  },
+  "unload": {
+   "url": "http://localhost:9111/v1/models/Qwen3.8-27B-UD-Q8_K_XL/unload",
+   "api_key_env": "OMLX_API_KEY",
+   "timeout": 300,
+   "ok_status": [
+    400
+   ]
+  },
+  "stream": true
+ }
+]

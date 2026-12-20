@@ -1,0 +1,11 @@
+---
+# Sandbox lint config: the repo CI lints under the `production` profile
+# (see docs/reference/feedback_ansible-lint-needs-collections-path.md).
+profile: production
+offline: true
+kinds:
+  - playbook: "**/playbooks/*.yml"
+  - tasks: "**/roles/*/tasks/*.yml"
+  - handlers: "**/roles/*/handlers/*.yml"
+  - vars: "**/roles/*/defaults/*.yml"
+  - meta: "**/roles/*/meta/main.yml"

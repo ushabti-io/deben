@@ -1,0 +1,150 @@
+---
+# pve-tailscale-cert: install + schedule weekly renewal of the Tailscale-issued
+# pveproxy SSL certificate on a Proxmox node, plus an hourly probe of the node's
+# Tailscale state. The cert is what your browser sees when hitting
+# https://<node>.tailnet-example.ts.net:8006/.
+#
+# Requires:
+#   - tailscale installed and authenticated (handled by artis3n.tailscale role)
+#   - prometheus-node-exporter installed (handled by pve-node-exporter.yml)
+#   - jq available (installed below if missing)
+
+- name: Ensure jq is installed (required by renewal script)
+  apt:
+    name: jq
+    state: present
+    update_cache: false
+
+# node_exporter's textfile directory. The Debian package creates it, but both
+# units list it in ReadWritePaths and systemd refuses to start a unit whose
+# ReadWritePaths entry does not exist (226/NAMESPACE), before the script's own
+# `mkdir -p` could run. root:root 0755 is what the package ships.
+- name: Ensure the node_exporter textfile directory exists
+  ansible.builtin.file:
+    path: "{{ pve_tailscale_cert_textfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install renewal script
+  ansible.builtin.copy:
+    src: renew-pveproxy-cert.sh
+    dest: /usr/local/sbin/renew-pveproxy-cert.sh
+    owner: root
+    group: root
+
+- name: Install Tailscale probe script
+  ansible.builtin.copy:
+    src: pve-tailscale-probe.sh
+    dest: /usr/local/sbin/pve-tailscale-probe.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install systemd units (renewal service + timer, probe service + timer)
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - pveproxy-cert-renew.service
+    - pveproxy-cert-renew.timer
+    - pve-tailscale-probe.service
+    - pve-tailscale-probe.timer
+  notify: Reload systemd
+
+# Flush handlers so the daemon-reload happens before we try to enable the timers.
+- name: Apply systemd unit changes before enabling timers
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: yes
+    state: started
+  loop:
+    - pveproxy-cert-renew.timer
+    - pve-tailscale-probe.timer
+  # In --check mode the previous template tasks didn't actually write the unit
+  # files, so systemd reports "Could not find the requested service". Swallow
+  # that specific case to keep dry-runs clean; on a real run the unit exists.
+  failed_when:
+    - systemd_result is failed
+    - not (ansible_check_mode and 'Could not find the requested service' in (systemd_result.msg | default('')))
+  register: systemd_result
+
+# Run the probe on every apply, through its unit rather than by calling the
+# script directly, so the play exercises the same ProtectSystem=strict sandbox
+# the timer uses; a path the unit cannot write fails the play, not the next
+# tick. It is idempotent and cheap, and it means the metrics are current the
+# moment a re-auth playbook run finishes rather than at the next hourly tick.
+# A oneshot is inactive once it has exited, so `state: started` starts it on
+# every apply, blocks until the script exits, and fails the task if it failed.
+# The probe itself always exits 0 once it has written its file.
+- name: run Tailscale probe now
+  ansible.builtin.systemd_service:
+    name: pve-tailscale-probe.service
+    state: started
+  register: pve_tailscale_probe_run
+  changed_when: false
+  # Same check-mode allowance as the timers above: the unit file is not written
+  # in --check, so systemd cannot find it there. On a real run it exists.
+  failed_when:
+    - pve_tailscale_probe_run is failed
+    - not (ansible_check_mode and 'Could not find the requested service' in (pve_tailscale_probe_run.msg | default('')))
+
+- name: Check whether the renewal script has ever written its metrics
+  ansible.builtin.stat:
+    path: "{{ pve_tailscale_cert_textfile_dir }}/pveproxy_cert.prom"
+  register: pve_tailscale_cert_metrics_file
+
+# ...and whether its last run failed. A first apply on a logged-out node
+# fails the renewal AFTER it has written status=1, so the file exists. If
+# "file exists" alone gated the run, the rerun after `tailscale up` (with the
+# default run_now=false) would skip it and leave PveProxyCertRenewalFailing up
+# until the next Monday tick. A recorded failure is a reason to try again.
+- name: Read the last renewal status
+  ansible.builtin.slurp:
+    src: "{{ pve_tailscale_cert_textfile_dir }}/pveproxy_cert.prom"
+  register: pve_tailscale_cert_metrics_content
+  when: pve_tailscale_cert_metrics_file.stat.exists
+
+- name: Note whether the last renewal run failed
+  ansible.builtin.set_fact:
+    pve_tailscale_cert_last_run_failed: >-
+      {{ pve_tailscale_cert_metrics_file.stat.exists
+         and (pve_tailscale_cert_metrics_content.content | b64decode)
+             is search('(?m)^pveproxy_cert_renew_status 1$') }}
+
+# A freshly enabled timer waits for its next Monday tick (Persistent=true only
+# replays ticks missed since a previous run), so a new node would expose no
+# pveproxy_cert_* series for up to a week and PveProxyCertMetricsMissing would
+# fire on a healthy node. Run the script once when the metrics file does not
+# exist yet, and whenever the operator asks for it. Outside the renewal window
+# that run is a no-op that only writes the metrics file.
+#
+# Through the unit, for the same reason as the probe: the 2026-08 /run/lock
+# read-only failure passed the play because the play ran the script outside
+# the sandbox and only the timer path hit it. The unit carries the role's
+# settings as Environment=. The journal lines of this invocation are echoed so
+# the play output still shows what the script did (FQDN, days_left, renewed or
+# no-op). On a node that is logged out of Tailscale the script exits 1 after
+# writing status=1, and this task fails the host: deliberate, see README.
+- name: Run renewal now (first apply, last run failed, or pve_tailscale_cert_run_now=true)
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      since="$(date '+%Y-%m-%d %H:%M:%S')"
+      rc=0
+      systemctl start pveproxy-cert-renew.service || rc=$?
+      journalctl -u pveproxy-cert-renew.service --since "${since}" -o cat --no-pager
+      exit "${rc}"
+  register: pve_tailscale_cert_immediate_run
+  when: >-
+    pve_tailscale_cert_run_now | bool
+    or not pve_tailscale_cert_metrics_file.stat.exists
+    or pve_tailscale_cert_last_run_failed | bool

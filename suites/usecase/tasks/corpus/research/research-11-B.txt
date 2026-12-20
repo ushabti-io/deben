@@ -1,0 +1,986 @@
+# Source B. Learning LangChain (Oshin & Campos), Chapter 9: Deployment, and Chapter 10: Testing: Evaluation, Monitoring, and Continuous Improvement
+
+## Chapter 9. Deployment: Launching Your AI Application into Production
+
+[B1] So far, we’ve explored the key concepts, ideas, and tools to help you build the core functionality of your AI application. You’ve learned how to utilize LangChain and LangGraph to generate LLM outputs, index and retrieve data, and enable memory and agency.
+
+[B2] But your application is limited to your local environment, so external users can’t access its features yet.
+
+[B3] In this chapter, you’ll learn the best practices for deploying your AI application into production. We’ll also explore various tools to debug, collaborate, test, and monitor your LLM applications.
+
+[B4] Let’s get started.
+
+## Prerequisites
+
+[B5] In order to effectively deploy your AI application, you need to utilize various services to host your application, store and retrieve data, and monitor your application. In the deployment example in this chapter, we will incorporate the following services:
+
+[B6] Vector store
+
+[B7] Supabase
+
+[B8] Monitoring and debugging
+
+[B9] LangSmith
+
+[B10] Backend API
+
+[B11] LangGraph Platform
+
+[B12] We will dive deeper into each of these components and services and see how to adapt them for your use case. But first, let’s install necessary dependencies and set up the environment variables.
+
+[B13] If you’d like to follow the example, fork this LangChain template to your GitHub account. This repository contains the full logic of a retrieval agent-based AI application.
+
+## Install Dependencies
+
+[B14] First, follow the instructions in the README.md file to install the project dependencies.
+
+[B15] If you’re not using the template, you can install the dependencies individually from the respective pyproject.toml or package.json files.
+
+[B16] Second, create a.env file and store the following variables:
+
+[B17] 
+OPENAI_API_KEY=
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+
+# for tracing
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_ENDPOINT="https://api.smith.langchain.com"
+LANGCHAIN_API_KEY=
+
+[B18] Next, we’ll walk through the process of retrieving the values for each of these variables.
+
+## Large Language Model
+
+[B19] The LLM is responsible for generating the output based on a given query. LangChain provides access to popular LLM providers, including OpenAI, Anthropic, Google, and Cohere.
+
+[B20] In this deployment example, we’ll utilize OpenAI by retrieving the API keys, as shown in Figure 9-1. Once you’ve retrieved your API keys, input the value as OPENAI_API_KEY in your.env file.
+
+## Figure 9-1. OpenAI API keys dashboard
+
+## Vector Store
+
+[B21] As discussed in previous chapters, a vector store is a special database responsible for storing and managing vector representations of your data—in other words, embeddings. A vector store enables similarity search and context retrieval to help the LLM generate accurate answers based on the user’s query.
+
+[B22] For our deployment, we’ll use Supabase—a PostgreSQL database—as the vector store. Supabase utilizes the pgvector extension to store embeddings and query vectors for similarity search.
+
+[B23] If you haven’t yet done it, create a Supabase account. Once you’ve created an account, click “New project” on the dashboard page. Follow the steps and save the database password after creating it, as shown in Figure 9-2.
+
+## Figure 9-2. Supabase project creation dashboard
+
+[B24] Once your Supabase project is created, navigate to the Project Settings tab and select API under Configuration. Under this new tab, you will see Project URL and Project API keys.
+
+[B25] In your.env file, copy and paste the Project URL as the value to SUPABASE_URL and the service_role secret API key as the value to SUPABASE_SERVICE_ROLE_KEY.
+
+[B26] Navigate to the SQL editor in the Supabase menu and run the following SQL scripts. First, let’s enable pgvector:
+
+[B27] 
+## Enable the pgvector extension to work with embedding vectors
+create extension vector;
+
+[B28] Now create a table called documents to store vectors of your data:
+
+[B29] 
+## Create a table to store your documents
+
+create table documents (
+  id bigserial primary key,
+  content text, -- corresponds to Document.pageContent
+  metadata jsonb, -- corresponds to Document.metadata
+  embedding vector(1536) -- 1536 works for OpenAI embeddings, change if needed
+);
+
+[B30] You should now see the documents table in the Supabase database.
+
+[B31] Now you can create a script to generate the embeddings of your data, store them, and query from the database. Open the Supabase SQL editor again and run the following script:
+
+[B32] [Code listing omitted: 30 lines]
+
+[B33] The match_documents database function takes a query_embedding vector and compares it to embeddings in the documents table using cosine similarity. It calculates a similarity score for each document (1 - (documents.embedding <=> query_embedding)), then returns the most similar matches. The results are:
+
+[B34] - Filtered first by the metadata criteria specified in the filter argument (using JSON containment @>).
+
+[B35] - Ordered by similarity score (highest first).
+
+[B36] - Limited to the number of matches specified in match_count.
+
+[B37] Once the vector similarity function is generated, you can use Supabase as a vector store by importing the class and providing the necessary parameters. Here’s an example of how it works:
+
+[B38] Python
+
+[B39] [Code listing omitted: 29 lines]
+
+[B40] JavaScript
+
+[B41] [Code listing omitted: 52 lines]
+
+[B42] The output:
+
+[B43] 
+The powerhouse of the cell is the mitochondria [{"source":"https://example.com"}]
+
+[B44] You can review the full logic of the Supabase vector store implementation in the Github LangChain template mentioned previously.
+
+## Backend API
+
+[B45] As discussed in previous chapters, LangGraph is a low-level open source framework used to build complex agentic systems powered by LLMs. LangGraph enables fine-grained control over the flow and state of your application, built-in persistence, and advanced human-in-the-loop and memory features. Figure 9-3 illustrates LangGraph’s control flow.
+
+## Figure 9-3. Example of LangGraph API control flow
+
+[B46] To deploy an AI application that utilizes LangGraph, we will use LangGraph Platform. LangGraph Platform is a managed service for deploying and hosting LangGraph agents at scale.
+
+[B47] As your agentic use case gains traction, uneven task distribution among agents can overload the system, leading to downtime. LangGraph Platform manages horizontally scaling task queues, servers, and a robust Postgres checkpointer to handle many concurrent users and efficiently store large states and threads. This ensures fault-tolerant scalability.
+
+[B48] LangGraph Platform is designed to support real-world interaction patterns. In addition to streaming and human-in-the-loop features, LangGraph Platform enables the following:
+
+[B49] Double texting to handle new user inputs on ongoing graph threads
+
+[B50] Asynchronous background jobs for long-running tasks
+
+[B51] Cron jobs for running common tasks on a schedule
+
+[B52] LangGraph Platform also provides an integrated solution for collaborating on, deploying, and monitoring agentic AI applications. It includes LangGraph Studio —a visual playground for debugging, editing, and testing agents. LangGraph Studio also enables you to share your LangGraph agent with team members for collaborative feedback and rapid iteration, as Figure 9-4 shows.
+
+## Figure 9-4. Snapshot of LangGraph Studio UI
+
+[B53] Additionally, LangGraph Platform simplifies agentic deployment by enabling one-click submissions.
+
+## Create a LangSmith Account
+
+[B54] LangSmith is an all-in-one developer platform that enables you to debug, collaborate, test, and monitor your LLM applications. LangGraph Platform is seamlessly integrated with LangSmith and is accessible from within the LangSmith UI.
+
+[B55] To deploy your application on LangGraph Platform, you need to create a LangSmith account. Once you’re logged in to the dashboard, navigate to the Settings page, then scroll to the API Keys section and click Create API Key. You should see a UI similar to Figure 9-5.
+
+## Figure 9-5. Create LangSmith API Key UI
+
+[B56] Copy the API Key value as your LANGCHAIN_API_KEY in your.env file.
+
+[B57] Navigate to “Usage and billing” and set up your billing details. Then click the “Plans and Billings” tab and the “Upgrade to Plus” button to get instructions on transitioning to a LangSmith Plus plan, which will enable LangGraph Platform usage. If you’d prefer to use a free self-hosted deployment, you can follow the instructions here. Please note that this option requires management of the infrastructure, including setting up and maintaining required databases and Redis instances.
+
+## Understanding the LangGraph Platform API
+
+[B58] Before deploying your AI application on LangGraph Platform, it’s important to understand how each component of the LangGraph API works. These components can generally be split into data models and features.
+
+## Data Models
+
+[B59] The LangGraph Platform API consists of a few core data models:
+
+[B60] Assistants
+
+[B61] Threads
+
+[B62] Runs
+
+[B63] Cron jobs
+
+## Assistants
+
+[B64] An assistant is a configured instance of a CompiledGraph. It abstracts the cognitive architecture of the graph and contains instance-specific configuration and metadata. Multiple assistants can reference the same graph but can contain different configuration and metadata—which may differentiate the behavior of the assistants. An assistant (that is, the graph) is invoked as part of a run.
+
+[B65] The LangGraph Platform API provides several endpoints for creating and managing assistants.
+
+## Threads
+
+[B66] A thread contains the accumulated state of a group of runs. If a run is executed on a thread, then the state of the underlying graph of the assistant will be persisted to the thread. A thread’s current and historical state can be retrieved. To persist state, a thread must be created prior to executing a run. The state of a thread at a particular point in time is called a checkpoint.
+
+[B67] The LangGraph Platform API provides several endpoints for creating and managing threads and thread state.
+
+## Runs
+
+[B68] A run is an invocation of an assistant. Each run may have its own input, configuration, and metadata—which may affect the execution and output of the underlying graph. A run can optionally be executed on a thread.
+
+[B69] The LangGraph Platform API provides several endpoints for creating and managing runs.
+
+## Cron jobs
+
+[B70] LangGraph Platform supports cron jobs, which enable graphs to be run on a user-defined schedule. The user specifies a schedule, an assistant, and an input. Then LangGraph Platform creates a new thread with the specified assistant and sends the specified input to that thread.
+
+## Features
+
+[B71] The LangGraph Platform API also offers several features to support complex agent architectures, including the following:
+
+[B72] Streaming
+
+[B73] Human-in-the-loop
+
+[B74] Double texting
+
+[B75] Stateless runs
+
+[B76] Webhooks
+
+## Streaming
+
+[B77] Streaming is critical for ensuring that LLM applications feel responsive to end users. When creating a streaming run, the streaming mode determines what data is streamed back to the API client. The LangGraph Platform API supports five streaming modes:
+
+[B78] Values
+
+[B79] Stream the full state of the graph after each super-step is executed.
+
+[B80] Messages
+
+[B81] Stream complete messages (at the end of node execution) as well as tokens for any messages generated inside a node. This mode is primarily meant for powering chat applications. This is only an option if your graph contains a messages key.
+
+[B82] Updates
+
+[B83] Stream updates to the state of the graph after each node is executed.
+
+[B84] Events
+
+[B85] Stream all events (including the state of the graph) that occur during graph execution. This can be used to do token-by-token streaming for LLMs.
+
+[B86] Debug
+
+[B87] Stream debug events throughout graph execution.
+
+## Human-in-the-loop
+
+[B88] If left to run autonomously, a complex agent can take unintended actions, leading to catastrophic application outcomes. To prevent this, human intervention is recommended, especially at checkpoints where application logic involves invoking certain tools or accessing specific documents. LangGraph Platform enables you to insert this human-in-the-loop behavior to ensure your graph doesn’t have undesired outcomes.
+
+## Double texting
+
+[B89] Graph execution may take longer than expected, and often users may send one message and then, before the graph has finished running, send a second message. This is known as double texting. For example, a user might notice a typo in their original request and edit the prompt and resend it. In such scenarios, it’s important to prevent your graphs from behaving in unexpected ways and ensure a smooth user experience. LangGraph Platform provides four different solutions to handle double texting:
+
+[B90] Reject
+
+[B91] This rejects any follow-up runs and does not allow double texting.
+
+[B92] Enqueue
+
+[B93] This option continues the first run until it completes the whole run, then sends the new input as a separate run.
+
+[B94] Interrupt
+
+[B95] This option interrupts the current execution but saves all the work done up until that point. It then inserts the user input and continues from there. If you enable this option, your graph should be able to handle weird edge cases that may arise.
+
+[B96] Rollback
+
+[B97] This option rolls back all work done up until that point. It then sends the user input in—as if it just followed the original run input.
+
+## Stateless runs
+
+[B98] All runs use the built-in checkpointer to store checkpoints for runs. However, it can often be useful to just kick off a run without worrying about explicitly creating a thread and keeping those checkpointers around. Stateless runs allow you to do this by exposing an endpoint that does these things:
+
+[B99] Takes in user input
+
+[B100] Creates a thread
+
+[B101] Runs the agent, but skips all checkpointing steps
+
+[B102] Cleans up the thread afterwards
+
+[B103] Stateless runs are retried while keeping memory intact. However, in the case of stateless background runs, if the task worker dies halfway, the entire run will be retried from scratch.
+
+## Webhooks
+
+[B104] LangGraph Platform also supports completion webhooks. A webhook URL is provided, which notifies your application whenever a run completes.
+
+## Deploying Your AI Application on LangGraph Platform
+
+[B105] At this point, you have created accounts for the recommended services, filled in your.env file with values of all necessary environment variables, and completed the core logic for your AI application. Next, we will take the necessary steps to effectively deploy your application.
+
+## Create a LangGraph API Config
+
+[B106] Prior to deployment, you need to configure your application with a LangGraph API configuration file called langgraph.json. Here’s an example of what the file looks like in a Python repository:
+
+[B107] Python
+
+[B108] 
+{
+    "dependencies": ["./my_agent"],
+    "graphs": {
+        "agent": "./my_agent/agent.py:graph"
+    },
+    "env": ".env"
+}
+
+[B109] And here’s an example repository structure:
+
+[B110] [Code listing omitted: 13 lines]
+
+[B111] Note that the langgraph.json file is placed on the same level or higher than the files that contain compiled graphs and associated dependencies.
+
+[B112] In addition, the dependencies are specified in a requirements.txt file. But they can also be specified in pyproject.toml, setup.py, or package.json files.
+
+[B113] Here’s what each of the properties mean:
+
+[B114] Dependencies
+
+[B115] Array of dependencies for LangGraph Platform API server
+
+[B116] Graphs
+
+[B117] Mapping from graph ID to path where the compiled graph or a function that makes a graph is defined
+
+[B118] Env
+
+[B119] Path to your.env file or a mapping from environment variable to its value (you can learn more about configurations for the langgraph.json file here)
+
+## Test Your LangGraph App Locally
+
+[B120] Testing your application locally ensures that there are no errors or dependency conflicts prior to deployment. To do this, we will utilize the LangGraph CLI, which includes commands to run a local development server with hot reloading and debugging capabilities.
+
+[B121] For Python, install the Python langgraph-cli package (note: this requires Python 3.11 or higher):
+
+[B122] 
+pip install -U "langgraph-cli[inmem]"
+
+[B123] Or for JavaScript, install the package as follows:
+
+[B124] 
+npm i @langchain/langgraph-cli
+
+[B125] Once the CLI is installed, run the following command to start the API:
+
+[B126] 
+langgraph dev
+
+[B127] This will start up the LangGraph API server locally. If this runs successfully, you should see something like this:
+
+[B128] 
+Ready!
+API: http://localhost:2024
+Docs: http://localhost:2024/docs
+
+[B129] The LangGraph Platform API reference is available with each deployment at the /docs URL path (http://localhost:2024/docs).
+
+[B130] The easiest way to interact with your local API server is to use the auto-launched LangGraph Studio UI. Alternatively, you can interact with the local API server using cURL, as seen in this example:
+
+[B131] [Code listing omitted: 23 lines]
+
+[B132] If you receive a valid response, your application is functioning well. Next, we can interact with the server using the LangGraph SDK.
+
+[B133] Here’s an example both initializing the SDK client and invoking the graph:
+
+[B134] Python
+
+[B135] [Code listing omitted: 21 lines]
+
+[B136] JavaScript
+
+[B137] [Code listing omitted: 26 lines]
+
+[B138] If your LangGraph application is working correctly, you should see your graph output displayed in the console.
+
+## Deploy from the LangSmith UI
+
+[B139] At this point, you should have completed all prerequisite steps and your LangGraph API should be working locally. Your next step is to navigate to your LangSmith dashboard panel and click the Deployments tab. You should see a UI similar to Figure 9-6.
+
+## Figure 9-6. LangGraph Platform deployment UI page
+
+[B140] Next, click the New Deployment button in the top right corner of the page.
+
+## Note
+
+[B141] If you don’t see a page with the New Deployment button, it’s likely that you haven’t yet upgraded to a LangSmith Plus plan according to the instructions in the “Usage and billing” setting.
+
+[B142] You should now see a page of three form fields to complete.
+
+## Deployment details
+
+[B143] Select “Import with GitHub” and follow the GitHub OAuth workflow to install and authorize LangChain’s hosted-langserve GitHub app to access the selected repositories. After installation is complete, return to the Create New Deployment panel and select the GitHub repository to deploy from the drop-down menu.
+
+[B144] Specify a name for the deployment and the full path to the LangGraph API config file, including the filename. For example, if the file langgraph.json is in the root of the repository, simply specify langgraph.json.
+
+[B145] Specify the desired git reference (branch name) of your repository to deploy.
+
+## Development type
+
+[B146] Select Production from the dropdown. This will enable a production deployment that can serve up to 500 requests/second and is provisioned with highly available storage and automatic backups.
+
+## Environment variables
+
+[B147] Provide the properties and values in your.env here. For sensitive values, like your OPENAI_API_KEY, make sure to tick the Secret box before inputting the value.
+
+[B148] Once you’ve completed the fields, click the button to submit the deployment and wait for a few seconds for the build to complete. You should see a new revision associated with the deployment.
+
+[B149] Since LangGraph Platform is integrated within LangSmith, you can gain deeper visibility into your app and track and monitor usage, errors, performance, and costs in production too. Figure 9-7 shows a visual Trace Count summary chart showing successful, pending, and error traces over a given time period. You can also view all monitoring info for your server by clicking the “All charts” button.
+
+## Figure 9-7. Deployment revisions and trace count on dashboard
+
+[B150] To view the build and deployment logs, select the desired revision from the Revisions tab, then choose the Deploy tab to view the full deployment logs history. You can also adjust the date and time range.
+
+[B151] To create a new deployment, click the New Revision button in the navigation bar. Fill out the necessary fields, including the LangGraph API config file path, git reference, and environment variables, as done previously.
+
+[B152] Finally, you can access the API documentation by clicking the API docs link, which should display a similar page to the UI shown in Figure 9-8.
+
+## Figure 9-8. LangGraph API documentation
+
+## Launch LangGraph Studio
+
+[B153] LangGraph Studio provides a specialized agent IDE for visualizing, interacting with, and debugging complex agentic applications. It enables developers to modify an agent result (or the logic underlying a specific node) halfway through the agent’s trajectory. This creates an iterative process by letting you interact with and manipulate the state at that point in time.
+
+[B154] Once you’ve deployed your AI application, click the LangGraph Studio button at the top righthand corner of the deployment dashboard, as you can see in Figure 9-9.
+
+## Figure 9-9. LangGraph deployment UI
+
+[B155] After clicking the button, you should see the LangGraph Studio UI (for example, see Figure 9-10).
+
+## Figure 9-10. LangGraph Studio UI
+
+[B156] To invoke a graph and start a new run, follow these steps:
+
+[B157] Select a graph from the drop-down menu in the top left corner of the lefthand pane. The graph in Figure 9-10 is called agent.
+
+[B158] In the Input section, click the “+ Message” icon and input a human message, but the input will vary depending on your application state definitions.
+
+[B159] Click Submit to invoke the selected graph.
+
+[B160] View the output of the invocation in the right-hand pane.
+
+[B161] The output of your invoked graph should look like Figure 9-11.
+
+## Figure 9-11. LangGraph Studio invocation output
+
+[B162] In addition to invocation, LangGraph Studio enables you to change run configurations, create and edit threads, interrupt your graphs, edit graph code, and enable human-in-the-loop intervention. You can read the full guide to learn more.
+
+## Note
+
+[B163] LangGraph Studio is also available as a desktop application (for Apple silicon), which enables you to test your AI application locally.
+
+[B164] If you’ve followed the installation guide in the GitHub template and successfully deployed your AI application, it’s now live for production use. But before you share to external users or use the backend API in existing applications, it’s important to be aware of key security considerations.
+
+## Security
+
+[B165] Although AI applications are powerful, they are vulnerable to several security risks that may lead to data corruption or loss, unauthorized access to confidential information, and compromised performance. These risks may carry adverse legal, reputational, and financial consequences.
+
+[B166] To mitigate these risks, it’s recommended to follow general application security best practices, including the following:
+
+[B167] Limit permissions
+
+[B168] Scope permissions specific to the application’s need. Granting broad or excessive permissions can introduce significant security vulnerabilities. To avoid such vulnerabilities, consider using read-only credentials, disallowing access to sensitive resources, and using sandboxing techniques (such as running inside a container).
+
+[B169] Anticipate potential misuse
+
+[B170] Always assume that any system access or credentials may be used in any way allowed by the permissions they are assigned. For example, if a pair of database credentials allows deleting data, it’s safest to assume that any LLM able to use those credentials may in fact delete data.
+
+[B171] Defense in depth
+
+[B172] It’s often best to combine multiple layered security approaches rather than rely on any single layer of defense to ensure security. For example, use both read-only permissions and sandboxing to ensure that LLMs are only able to access data that is explicitly meant for them to use.
+
+[B173] Here are three example scenarios implementing these mitigation strategies:
+
+[B174] File access
+
+[B175] A user may ask an agent with access to the file system to delete files that should not be deleted or read the content of files that contain sensitive information. To mitigate this risk, limit the agent to only use a specific directory and only allow it to read or write files that are safe to read or write. Consider further sandboxing the agent by running it in a container.
+
+[B176] API access
+
+[B177] A user may ask an agent with write access to an external API to write malicious data to the API or delete data from that API. To mitigate, give the agent read-only API keys, or limit it to only use endpoints that are already resistant to such misuse.
+
+[B178] Database access
+
+[B179] A user may ask an agent with access to a database to drop a table or mutate the schema. To mitigate, scope the credentials to only the tables that the agent needs to access and consider issuing read-only credentials.
+
+[B180] In addition to the preceding security measures, you can take further steps to mitigate abuse of your AI application. Due to the dependency of external LLM API providers (such as OpenAI), there is a direct cost associated with running your application. To prevent abuse of your API and exponential costs, you can implement the following:
+
+[B181] Account creation verification
+
+[B182] This typically includes a form of authentication login, such as email or phone number verification.
+
+[B183] Rate limiting
+
+[B184] Implement a rate-limiting mechanism in the middleware of the application to prevent users from making too many requests in a short period of time. This should check the number of requests a user has made in the last X minutes and “timeout” or “ban” the user if the abuse is severe.
+
+[B185] Implement prompt injection guardrails
+
+[B186] Prompt injection occurs when a malicious user injects a prompt in an attempt to trick the LLM to act in unintended ways. This usually includes extracting confidential data or generating unrelated outputs. To mitigate this, you should ensure the LLM has proper permission scoping and that the application’s prompts are specific and strict to the desired outcomes.
+
+## Summary
+
+[B187] Throughout this chapter, you’ve learned the best practices for deploying your AI application and enabling users to interact with it. We explored recommended services to handle various key components of the application in production, including the LLM, vector store, and backend API.
+
+[B188] We also discussed using LangGraph Platform as a managed service for deploying and hosting LangGraph agents at scale—in conjunction with LangGraph Studio—to visualize, interact with, and debug your application.
+
+[B189] Finally, we briefly explored various security best practices to mitigate data breach risks often associated with AI applications.
+
+[B190] In Chapter 10, you’ll learn how to effectively evaluate, monitor, benchmark, and improve the performance of your AI application.
+
+## Chapter 10. Testing: Evaluation, Monitoring, and Continuous Improvement
+
+[B191] In Chapter 9, you learned how to deploy your AI application into production and utilize LangGraph Platform to host and debug your app.
+
+[B192] Although your app can respond to user inputs and execute complex tasks, its underlying LLM is nondeterministic and prone to hallucination. As discussed in previous chapters, LLMs can generate inaccurate and outdated outputs due to a variety of reasons including the prompt, format of user’s input, and retrieved context. In addition, harmful or misleading LLM outputs can significantly damage a company’s brand and customer loyalty.
+
+[B193] To combat this tendency toward hallucination, you need to build an efficient system to test, evaluate, monitor, and continuously improve your LLM applications’ performance. This robust testing process will enable you to quickly debug and fix AI-related issues before and after your app is in production.
+
+[B194] In this chapter, you’ll learn how to build an iterative testing system across the key stages of the LLM app development life-cycle and maintain high performance of your application.
+
+## Testing Techniques Across the LLM App Development Cycle
+
+[B195] Before we construct the testing system, let’s briefly review how testing can be applied across the three key stages of LLM app development:
+
+[B196] Design
+
+[B197] In this stage, LLM tests are applied directly to your application. These tests can be assertions executed at runtime that feed failures back to the LLM for self-correction. The purpose of testing at this stage is error handling within your app before it affects users.
+
+[B198] Preproduction
+
+[B199] In this stage, tests are run right before deployment into production. The purpose of testing at this stage is to catch and fix any regressions before the app is released to real users.
+
+[B200] Production
+
+[B201] In this stage, tests are run while your application is in production to help monitor and catch errors affecting real users. The purpose is to identify issues and feed them back into the design or preproduction phases.
+
+[B202] The combination of testing across these stages creates a continuous improvement cycle where these steps are repeated: design, test, deploy, monitor, fix, and redesign. See Figure 10-1.
+
+## Figure 10-1. The three key stages of the LLM app development cycle
+
+[B203] In essence, this cycle helps you to identify and fix production issues in an efficient and quick manner.
+
+[B204] Let’s dive deeper into testing techniques across each of these stages.
+
+## The Design Stage: Self-Corrective RAG
+
+[B205] As discussed previously, your application can incorporate error handling at runtime that feeds errors to the LLM for self-correction. Let’s explore a RAG use case using LangGraph as the framework to orchestrate error handling.
+
+[B206] Basic RAG-driven AI applications are prone to hallucination due to inaccurate or incomplete retrieval of relevant context to generate outputs. But you can utilize an LLM to grade retrieval relevance and fix hallucination issues.
+
+[B207] LangGraph enables you to effectively implement the control flow of this process, as shown in Figure 10-2.
+
+## Figure 10-2. Self-corrective RAG control flow
+
+[B208] The control flow steps are as follows:
+
+[B209] In the routing step, each question is routed to the relevant retrieval method, that is, vector store and web search.
+
+[B210] If, for example, the question is routed to a vector store for retrieval, the LLM in the control flow will retrieve and grade the documents for relevancy.
+
+[B211] If the document is relevant, the LLM proceeds to generate an answer.
+
+[B212] The LLM will check the answer for hallucinations and only proceed to display the answer to the user if the output is accurate and relevant.
+
+[B213] As a fallback, if the retrieved document is irrelevant or the generated answer doesn’t answer the user’s question, the flow utilizes web search to retrieve relevant information as context.
+
+[B214] This process enables your app to iteratively generate answers, self-correct errors and hallucinations, and improve the quality of outputs.
+
+[B215] Let’s run through an example code implementation of this control flow. First, download the required packages and initialize relevant API keys. For these examples, you’ll need to set your OpenAI and LangSmith API keys as environment variables.
+
+[B216] First, we’ll create an index of three blog posts:
+
+[B217] Python
+
+[B218] [Code listing omitted: 38 lines]
+
+[B219] JavaScript
+
+[B220] [Code listing omitted: 55 lines]
+
+[B221] As discussed previously, the LLM will grade the relevancy of the retrieved documents from the index. We can construct this instruction in a system prompt:
+
+[B222] Python
+
+[B223] [Code listing omitted: 41 lines]
+
+[B224] JavaScript
+
+[B225] [Code listing omitted: 42 lines]
+
+[B226] The output:
+
+[B227] 
+binary_score='yes'
+
+[B228] Notice the use of Pydantic/Zod to help model the binary decision output in a format that can be used to programmatically decide which node in the control flow to move toward.
+
+[B229] In LangSmith, you can see a trace of the logic flow across the nodes discussed previously (see Figure 10-3).
+
+## Figure 10-3. LangSmith trace results
+
+[B230] Let’s test to see what happens when the input question cannot be answered by the retrieved documents in the index.
+
+[B231] First, utilize LangGraph to make it easier to construct, execute, and debug the full control flow. See the full graph definition in the book’s GitHub repository. Notice that we’ve added a transform_query node to help rewrite the input query in a format that web search can use to retrieve higher-quality results.
+
+[B232] As a final step, we set up our web search tool and execute the graph using the out-of-context question. The LangSmith trace shows that the web search tool was used as a fallback to retrieve relevant information prior to the final LLM generated answer (see Figure 10-4).
+
+## Figure 10-4. LangSmith trace of self-corrective RAG utilizing web search as a fallback
+
+[B233] Let’s move on to the next stage in LLM app testing: preproduction.
+
+## The Preproduction Stage
+
+[B234] The purpose of the preproduction stage of testing is to measure and evaluate the performance of your application prior to production. This will enable you to efficiently assess the accuracy, latency, and cost of utilizing the LLM.
+
+## Creating Datasets
+
+[B235] Prior to testing, you need to define a set of scenarios you’d like to test and evaluate. A dataset is a collection of examples that provide inputs and expected outputs used to evaluate your LLM app.
+
+[B236] These are three common methods to build datasets for valuation:
+
+[B237] Manually curated examples
+
+[B238] These are handwritten examples based on expected user inputs and ideal generated outputs. A small dataset consists of between 10 and 50 quality examples. Over time, more examples can be added to the dataset based on edge cases that emerge in production.
+
+[B239] Application logs
+
+[B240] Once the application is in production, you can store real-time user inputs and later add them to the dataset. This will help ensure the dataset is realistic and covers the most common user questions.
+
+[B241] Synthetic data
+
+[B242] These are artificially generated examples that simulate various scenarios and edge cases. This enables you to generate new inputs by sampling existing inputs, which is useful when you don’t have enough real data to test on.
+
+[B243] In LangSmith, you can create a new dataset by selecting Datasets and Testing in the sidebar and clicking the “+ New Dataset” button on the top right of the app, as shown in Figure 10-5.
+
+[B244] In the opened window, enter the relevant dataset details, including a name, description, and dataset type. If you’d like to use your own dataset, click the “Upload a CSV dataset” button.
+
+## Figure 10-5. Creating a new dataset in the LangSmith UI
+
+[B245] LangSmith offers three different dataset types:
+
+[B246] kv (key-value) dataset
+
+[B247] Inputs and outputs are represented as arbitrary key-value pairs.
+
+[B248] The kv dataset is the most versatile, and it is the default type. The kv dataset is suitable for a wide range of evaluation scenarios.
+
+[B249] This dataset type is ideal for evaluating chains and agents that require multiple inputs or generate multiple outputs.
+
+[B250] llm (large language model) dataset
+
+[B251] llm (large language model) dataset
+
+[B252] The llm dataset is designed for evaluating completion style language models.
+
+[B253] The inputs dictionary contains a single input key mapped to the prompt string.
+
+[B254] The outputs dictionary contains a single output key mapped to the corresponding response string.
+
+[B255] This dataset type simplifies evaluation for LLMs by providing a standardized format for inputs and outputs.
+
+[B256] chat dataset
+
+[B257] chat dataset
+
+[B258] The chat dataset is designed for evaluating LLM structured chat messages as inputs and outputs.
+
+[B259] The inputs dictionary contains a single input key mapped to a list of serialized chat messages.
+
+[B260] The outputs dictionary contains a single output key mapped to a list of serialized chat messages.
+
+[B261] This dataset type is useful for evaluating conversational AI systems or chatbots.
+
+[B262] The most flexible option is the key-value data type (see Figure 10-6).
+
+## Figure 10-6. Selecting a dataset type in the LangSmith UI
+
+[B263] Next, add examples to the dataset by clicking Add Example. Provide the input and output examples as JSON objects, as shown in Figure 10-7.
+
+## Figure 10-7. Add key-value dataset examples in the LangSmith UI
+
+[B264] You can also define a schema for your dataset in the “Dataset schema” section, as shown in Figure 10-8.
+
+## Figure 10-8. Adding a dataset schema in the LangSmith UI
+
+## Defining Your Evaluation Criteria
+
+[B265] After creating your dataset, you need to define evaluation metrics to assess your application’s outputs before deploying into production. This batch evaluation on a predetermined test suite is often referred to as offline evaluation.
+
+[B266] For offline evaluation, you can optionally label expected outputs (that is, ground truth references) for the data points you are testing on. This enables you to compare your application’s response with the ground truth references, as shown in Figure 10-9.
+
+## Figure 10-9. AI evaluation diagram
+
+[B267] There are three main evaluators to score your LLM app performance:
+
+[B268] Human evaluators
+
+[B269] If you can’t express your testing requirements as code, you can use human feedback to express qualitative characteristics and label app responses with scores. LangSmith speeds up the process of collecting and incorporating human feedback with annotation queues.
+
+[B270] Heuristic evaluators
+
+[B271] These are hardcoded functions and assertions that perform computations to determine a score. You can use reference-free heuristics (for example, checking whether output is valid JSON) or reference-based heuristics such as accuracy. Reference-based evaluation compares an output to a predefined ground truth, whereas reference-free evaluation assesses qualitative characteristics without a ground truth. Custom heuristic evaluators are useful for code-generation tasks such as schema checking and unit testing with hardcoded evaluation logic.
+
+[B272] LLM-as-a-judge evaluators
+
+[B273] This evaluator integrates human grading rules into an LLM prompt to evaluate whether the output is correct relative to the reference answer supplied from the dataset output. As you iterate in preproduction, you’ll need to audit the scores and tune the LLM-as-a-judge to produce reliable scores.
+
+[B274] To get started with evaluation, start simple with heuristic evaluators. Then implement human evaluators before moving on to LLM-as-a-judge to automate your human review. This enables you to add depth and scale once your criteria are well-defined.
+
+## Tip
+
+[B275] When using LLM-as-a-judge evaluators, use straightforward prompts that can easily be replicated and understood by a human. For example, avoid asking an LLM to produce scores on a range of 0 to 10 with vague distinctions between scores.
+
+[B276] Figure 10-10 illustrates LLM-as-a-judge evaluator in the context of a RAG use case. Note that the reference answer is the ground truth.
+
+## Figure 10-10. LLM-as-a-judge evaluator used in a RAG use case
+
+## Improving LLM-as-a-judge evaluators performance
+
+[B277] Using an LLM-as-a-judge is an effective method to grade natural language outputs from LLM applications. This involves passing the generated output to a separate LLM for judgment and evaluation. But how can you trust the results of LLM-as-a-judge evaluation?
+
+[B278] Often, rounds of prompt engineering are required to improve accuracy, which is cumbersome and time-consuming. Fortunately, LangSmith provides a few-shot prompt solution whereby human corrections to LLM-as-a-judge outputs are stored as few-shot examples, which are then fed back into the prompt in future iterations.
+
+[B279] By utilizing few-shot learning, the LLM can improve accuracy and align outputs with human preferences by providing examples of correct behavior. This is especially useful when it’s difficult to construct instructions on how the LLM should behave or be formatted.
+
+[B280] The few-shot evaluator follows these steps:
+
+[B281] The LLM evaluator provides feedback on generated outputs, assessing factors such as correctness, relevance, or other criteria.
+
+[B282] It adds human corrections to modify or correct the LLM evaluator’s feedback in LangSmith. This is where human preferences and judgment are captured.
+
+[B283] These corrections are stored as few-shot examples in LangSmith, with an option to leave explanations for corrections.
+
+[B284] The few-shot examples are incorporated into future prompts as subsequent evaluation runs.
+
+[B285] Over time, the few-shot evaluator will become increasingly aligned with human preferences. This self-improving mechanism reduces the need for time-consuming prompt engineering, while improving the accuracy and relevance of LLM-as-a-judge evaluations.
+
+[B286] Here’s how to easily set up the LLM-as-a-judge evaluator in LangSmith for offline evaluation. First, navigate to the “Datasets and Testing” section in the sidebar and select the dataset you want to configure the evaluator for. Click the Add Auto-Evaluator button at the top right of the dashboard to add an evaluator to the dataset. This will open a modal you can use to configure the evaluator.
+
+[B287] Select the LLM-as-a-judge option and give your evaluator a name. You will now have the option to set an inline prompt or load a prompt from the prompt hub that will be used to evaluate the results of the runs in the experiment. For the sake of this example, choose the Create Few-Shot Evaluator option, as shown in Figure 10-11.
+
+## Figure 10-11. LangSmith UI options for the LLM-as-a-judge evaluator
+
+[B288] This option will create a dataset that holds few-shot examples that will autopopulate when you make corrections on the evaluator feedback. The examples in this dataset will be inserted in the system prompt message.
+
+[B289] You can also specify the scoring criteria in the Schema field and toggle between primitive types—for example, integer and Boolean (see Figure 10-12).
+
+## Figure 10-12. LLM-as-a-judge evaluator scoring criteria
+
+[B290] Save the evaluator and navigate back to the dataset details page. Moving forward, each subsequent experiment run from the dataset will be evaluated by the evaluator you configured.
+
+## Pairwise evaluation
+
+[B291] Ranking LLM outputs by preference can be less cognitively demanding for human or LLM-as-a-judge evaluators. For example, assessing which output is more informative, specific, or safe. Pairwise evaluation compares two outputs simultaneously from different versions of an application to determine which version better meets evaluation criteria.
+
+[B292] LangSmith natively supports running and visualizing pairwise LLM app generations, highlighting preference for one generation over another based on guidelines set by the pairwise evaluator. LangSmith’s pairwise evaluation enables you to do the following:
+
+[B293] Define a custom pairwise LLM-as-a-judge evaluator using any desired criteria
+
+[B294] Compare two LLM generations using this evaluator
+
+[B295] As per the LangSmith docs, you can use custom pairwise evaluators in the LangSmith SDK and visualize the results of pairwise evaluations in the LangSmith UI.
+
+[B296] After creating an evaluation experiment, you can navigate to the Pairwise Experiments tab in the Datasets & Experiments section. The UI enables you to dive into each pairwise experiment, showing which LLM generation is preferred based upon our criteria. If you click the RANKED_PREFERENCE score under each answer, you can dive deeper into each evaluation trace (see Figure 10-13).
+
+## Figure 10-13. Pairwise experiment UI evaluation trace
+
+## Regression Testing
+
+[B297] In traditional software development, tests are expected to pass 100% based on functional requirements. This ensures stable behavior once the test is validated. In contrast, however, AI models’ output performances can vary significantly due to model drift (degradation due to changes in data distribution or updates to the model). As a result, testing AI applications may not always lead to a perfect score on the evaluation dataset.
+
+[B298] This has several implications. First, it’s important to track results and performance of your tests over time to prevent regression of your app’s performance. Regression testing ensures that the latest updates or changes of the LLM model of your app do not regress (perform worse) relative to the baseline.
+
+[B299] Second, it’s crucial to compare the individual data points between two or more experimental runs to see where the model got it right or wrong.
+
+[B300] LangSmith’s comparison view has native support for regression testing, allowing you to quickly see examples that have changed relative to the baseline. Runs that regressed or improved are highlighted differently in the LangSmith dashboard (see Figure 10-14).
+
+## Figure 10-14. LangSmith’s experiments comparison view
+
+[B301] In LangSmith’s Comparing Experiments dashboard, you can do the following:
+
+[B302] Compare multiple experiments and runs associated with a dataset. Aggregate stats of runs is useful for migrating models or prompts, which may result in performance improvements or regression on specific examples.
+
+[B303] Set a baseline run and compare it against prior app versions to detect unexpected regressions. If a regression occurs, you can isolate both the app version and the specific examples that contain performance changes.
+
+[B304] Drill into data points that behaved differently between compared experiments and runs.
+
+[B305] This regression testing is crucial to ensure that your application maintains high performance over time regardless of updates and LLM changes.
+
+[B306] Now that we’ve covered various preproduction testing strategies, let’s explore a specific use case.
+
+## Evaluating an Agent’s End-to-End Performance
+
+[B307] Although agents show a lot of promise in executing autonomous tasks and workflows, testing an agent’s performance can be challenging. In previous chapters, you learned how agents use tool calling with planning and memory to generate responses. In particular, tool calling enables the model to respond to a given prompt by generating a tool to invoke and the input arguments required to execute the tool.
+
+[B308] Since agents use an LLM to decide the control flow of the application, each agent run can have significantly different outcomes. For example, different tools might be called, agents might get stuck in a loop, or the number of steps from start to finish can vary significantly.
+
+[B309] Ideally, agents should be tested at three different levels of granularity:
+
+[B310] Response
+
+[B311] The agent’s final response to focus on the end-to-end performance. The inputs are a prompt and an optional list of tools, whereas the output is the final agent response.
+
+[B312] Single step
+
+[B313] Any single, important step of the agent to drill into specific tool calls or decisions. In this case, the output is a tool call.
+
+[B314] Trajectory
+
+[B315] The full trajectory of the agent. In this case, the output is the list of tool calls.
+
+[B316] Figure 10-15 illustrates these levels:
+
+## Figure 10-15. An example of an agentic app’s flow
+
+[B317] Let’s dive deeper into each of these three agent-testing granularities.
+
+## Testing an agent’s final response
+
+[B318] In order to assess the overall performance of an agent on a task, you can treat the agent as a black box and define success based on whether or not it completes the task.
+
+[B319] Testing for the agent’s final response typically involves the following:
+
+[B320] Inputs
+
+[B321] User input and (optionally) predefined tools
+
+[B322] Output
+
+[B323] Agent’s final response
+
+[B324] Evaluator
+
+[B325] LLM-as-a-judge
+
+[B326] To implement this in a programmatic manner, first create a dataset that includes questions and expected answers from the agent:
+
+[B327] Python
+
+[B328] [Code listing omitted: 34 lines]
+
+[B329] JavaScript
+
+[B330] [Code listing omitted: 43 lines]
+
+[B331] Next, as discussed earlier, we can utilize the LLM to compare the generated answer with the reference answer:
+
+[B332] Python
+
+[B333] [Code listing omitted: 40 lines]
+
+[B334] JavaScript
+
+[B335] [Code listing omitted: 44 lines]
+
+## Testing a single step of an agent
+
+[B336] Testing an agent’s individual action or decision enables you to identify and analyze specifically where your application is underperforming. Testing for a single step of an agent involves the following:
+
+[B337] Inputs
+
+[B338] User input to a single step (for example, user prompt, set of tools). This can also include previously completed steps.
+
+[B339] Output
+
+[B340] LLM response from the inputs step, which often contains tool calls indicating what action the agent should take next.
+
+[B341] Evaluator
+
+[B342] Binary score for correct tool selection and heuristic assessment of the tool input’s accuracy.
+
+[B343] The following example checks a specific tool call using a custom evaluator:
+
+[B344] Python
+
+[B345] [Code listing omitted: 36 lines]
+
+[B346] JavaScript
+
+[B347] [Code listing omitted: 44 lines]
+
+[B348] The preceding code block implements these distinct components:
+
+[B349] Invoke the assistant, assistant_runnable, with a prompt and check if the resulting tool call is as expected.
+
+[B350] Utilize a specialized agent where the tools are hardcoded rather than passed with the dataset input.
+
+[B351] Specify the reference tool call for the step that we are evaluating for expected_tool_call.
+
+## Testing an agent’s trajectory
+
+[B352] It’s important to look back on the steps an agent took in order to assess whether or not the trajectory lined up with expectations of the agent—that is, the number of steps or sequence of steps taken.
+
+[B353] Testing an agent’s trajectory involves the following:
+
+[B354] Inputs
+
+[B355] User input and (optionally) predefined tools.
+
+[B356] Output
+
+[B357] Expected sequence of tool calls or a list of tool calls in any order.
+
+[B358] Evaluator
+
+[B359] Function over the steps taken. To test the outputs, you can look at an exact match binary score or metrics that focus on the number of incorrect steps. You’d need to evaluate the full agent’s trajectory against a reference trajectory and then compile as a set of messages to pass into the LLM-as-a-judge.
+
+[B360] The following example assesses the trajectory of tool calls using custom evaluators:
+
+[B361] Python
+
+[B362] [Code listing omitted: 100 lines]
+
+[B363] JavaScript
+
+[B364] [Code listing omitted: 103 lines]
+
+[B365] This implementation example includes the following:
+
+[B366] Invoking a precompiled LangGraph agent graph.invoke with a prompt
+
+[B367] Utilizing a specialized agent where the tools are hardcoded rather than passed with the dataset input
+
+[B368] Extracting of the list of tools called using the function find_tool_calls
+
+[B369] Checking if all expected tools are called in any order using the function contains_all_tool_calls_any_order or called in order using contains_all_tool_calls_in_order
+
+[B370] Checking whether all expected tools are called in the exact order using contains_all_tool_calls_in_order_exact_match
+
+[B371] All three of these agent evaluation methods can be observed and debugged in LangSmith’s experimentation UI (see Figure 10-16).
+
+## Figure 10-16. Example of an agent evaluation test in the LangSmith UI
+
+[B372] In general, these tests are a solid starting point to help mitigate an agent’s cost and unreliability due to LLM invocations and variability in tool calling.
+
+## Production
+
+[B373] Although testing in the preproduction phase is useful, certain bugs and edge cases may not emerge until your LLM application interacts with live users. These issues can affect latency, as well as the relevancy and accuracy of outputs. In addition, observability and the process of online evaluation can help ensure that there are guardrails for LLM inputs or outputs. These guardrails can provide much-needed protection from prompt injection and toxicity.
+
+[B374] The first step in this process is to set up LangSmith’s tracing feature.
+
+## Tracing
+
+[B375] A trace is a series of steps that your application takes to go from input to output. LangSmith makes it easy to visualize, debug, and test each trace generated from your app.
+
+[B376] Once you’ve installed the relevant LangChain and LLM dependencies, all you need to do is configure the tracing environment variables based on your LangSmith account credentials:
+
+[B377] 
+export LANGCHAIN_TRACING_V2=true
+export LANGCHAIN_API_KEY=<your-api-key>
+
+# The below examples use the OpenAI API, though you can use other LLM providers
+
+export OPENAI_API_KEY=<your-openai-api-key>
+
+[B378] After the environment variables are set, no other code is required to enable tracing. Traces will be automatically logged to their specific project in the “Tracing projects” section of the LangSmith dashboard. The metrics provided include trace volume, success and failure rates, latency, token count and cost, and more—as shown in Figure 10-17.
+
+## Figure 10-17. An example of LangSmith’s trace performance metrics
+
+[B379] You can review a variety of strategies to implement tracing based on your needs.
+
+## Collect Feedback in Production
+
+[B380] Unlike the preproduction phase, evaluators for production testing don’t have grounded reference responses for the LLM to compare against. Instead, evaluators need to score performance in real time as your application processes user inputs. This reference-free, real-time evaluation is often referred to as online evaluation.
+
+[B381] There are at least two types of feedback you can collect in production to improve app performance:
+
+[B382] Feedback from users
+
+[B383] You can directly collect user feedback explicitly or implicitly. For example, giving users the ability to click a like and dislike button or provide detailed feedback based on the application’s output is an effective way to track user satisfaction. In LangSmith, you can attach user feedback to any trace or intermediate run (that is, span) of a trace, including annotating traces inline or reviewing runs together in an annotation queue.
+
+[B384] Feedback from LLM-as-a judge evaluators
+
+[B385] As discussed previously, these evaluators can be implemented directly on traces to identify hallucination and toxic responses.
+
+[B386] The earlier preproduction section already discussed how to set up LangSmith’s auto evaluation in the Datasets & Experiments section of the dashboard.
+
+## Classification and Tagging
+
+[B387] In order to implement effective guardrails against toxicity or gather insights on user sentiment analysis, we need to build an effective system for labeling user inputs and generated outputs.
+
+[B388] This system is largely dependent on whether or not you have a dataset that contains reference labels. If you don’t have preset labels, you can use the LLM-as-a-judge evaluator to assist in performing classification and tagging based upon specified criteria.
+
+[B389] If, however, ground truth classification labels are provided, then a custom heuristic evaluator can be used to score the chain’s output relative to the ground truth class labels.
+
+## Monitoring and Fixing Errors
+
+[B390] Once your application is in production, LangSmith’s tracing will catch errors and edge cases. You can add these errors into your test dataset for offline evaluation in order to prevent recurrences of the same issues.
+
+[B391] Another useful strategy is to release your app in phases to a small group of beta users before a larger audience can access its features. This will enable you to uncover crucial bugs, develop a solid evaluation dataset with ground truth references, and assess the general performance of the app including cost, latency, and quality of outputs.
+
+## Summary
+
+[B392] As discussed in this chapter, robust testing is crucial to ensure that your LLM application is accurate, reliable, fast, toxic-free, and cost-efficient. The three key stages of LLM app development create a data cycle that helps to ensure high performance throughout the lifetime of the application.
+
+[B393] During the design phase, in-app error handling enables self-correction before the error reaches the user. Preproduction testing ensures each of your app’s updates avoids regression in performance metrics. Finally, production monitoring gathers real-time insights and application errors that inform the subsequent design process and the cycle repeats.
+
+[B394] Ultimately, this process of testing, evaluation, monitoring, and continuous improvement, will help you fix issues and iterate faster, and most importantly, deliver a product that users can trust to consistently deliver their desired results.

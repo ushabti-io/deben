@@ -1,0 +1,15 @@
+[Unit]
+Description=Weekly check for pveproxy cert renewal
+
+[Timer]
+# Weekly on Monday at 04:00, with a 30-minute jitter so the 7 PVE nodes don't all
+# hit Let's Encrypt at once. The script itself is a no-op when the cert has more
+# than {{ pve_tailscale_cert_renew_threshold_days }}d remaining, so this only does work
+# in the renewal window.
+OnCalendar=Mon 04:00:00
+RandomizedDelaySec=30m
+Persistent=true
+Unit=pveproxy-cert-renew.service
+
+[Install]
+WantedBy=timers.target

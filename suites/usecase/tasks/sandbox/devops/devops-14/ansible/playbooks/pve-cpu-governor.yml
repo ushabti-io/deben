@@ -1,0 +1,12 @@
+---
+# Persist the CPU frequency governor and energy-performance preference on
+# Proxmox hosts. See ansible/roles/pve-cpu-governor/README.md.
+#
+#   ansible-playbook -i ansible/inventory/inventory.yml \
+#     ansible/playbooks/pve-cpu-governor.yml --forks=1 [--limit <host>]
+
+- name: Configure CPU frequency governor on Proxmox hosts
+  hosts: proxmox
+  become: yes
+  roles:
+    - role: pve-cpu-governor

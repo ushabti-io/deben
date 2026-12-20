@@ -1,0 +1,8 @@
+[
+  {"name": "qwen3.8-27b-q8kxl", "label": "Qwen3.8-27B UD-Q8_K_XL (Unsloth GGUF)",
+   "base_url": "http://localhost:3625/v1", "api_key_env": "REVIEW_API_KEY",
+   "model": "REPLACE-with-LocalRouter-id-for-Qwen3.8-27B-UD-Q8_K_XL", "passes": "multi", "verify": true, "max_tokens": 32768},
+  {"name": "qwen4-35b-a3b-q4kxl", "label": "Qwen4-35B-A3B UD-Q4_K_XL (Unsloth GGUF)",
+   "base_url": "http://localhost:3625/v1", "api_key_env": "REVIEW_API_KEY",
+   "model": "REPLACE-with-LocalRouter-id-for-Qwen4-35B-A3B-UD-Q4_K_XL", "passes": "multi", "verify": true, "max_tokens": 32768}
+]

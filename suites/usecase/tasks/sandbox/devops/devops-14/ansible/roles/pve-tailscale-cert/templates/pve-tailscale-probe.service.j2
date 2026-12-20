@@ -1,0 +1,22 @@
+[Unit]
+Description=Publish Tailscale node state for the node_exporter textfile collector
+Documentation=https://example.invalid/homelab-iac/ansible/roles/pve-tailscale-cert/README.md
+After=tailscaled.service
+Wants=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pve-tailscale-probe.sh
+Environment=TEXTFILE_DIR={{ pve_tailscale_cert_textfile_dir }}
+# The status call is bounded so a hung tailscaled still produces a file
+# (logged_in=0, BackendState=unknown) instead of running into TimeoutStartSec
+# and leaving the previous hour's values in place.
+Environment=TS_STATUS_TIMEOUT_SECONDS=20
+TimeoutStartSec=60
+# Same sandbox shape as pveproxy-cert-renew.service, minus the paths that only
+# the renewal needs: this script reads the tailscaled socket and writes one
+# textfile.
+ProtectSystem=strict
+ReadWritePaths={{ pve_tailscale_cert_textfile_dir }}
+PrivateTmp=true
+NoNewPrivileges=true

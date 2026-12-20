@@ -1,0 +1,19 @@
+# Serving engines. "api" engines speak an OpenAI-compatible /v1 (or System One) API over HTTP;
+# "cli" engines are driven by the legacy scripts in suites/local-llm.
+# Keys come from the environment variable named in token_env, never from this file.
+# Ports are the defaults seen on this Mac; override per engine with base_url.
+engines:
+  llama.cpp:      {kind: cli,  formats: [gguf],      note: "llama-bench / llama-server, driven by suites/local-llm"}
+  mlx-lm:         {kind: cli,  formats: [mlx],       note: "mlx_lm.benchmark / mlx_lm.server; no draft speculation on Qwen3.5+"}
+  splash:         {kind: cli,  formats: [gguf, mlx], note: "oMLX's GGUF path; DFlash2"}
+  # Benchmarks call these directly. LocalRouter cuts any provider request at 300 s (streamed too, 0.0.207, no setting).
+  # Keys: op://Homelab/sp4appc67cj5u32r4vvkdrxf7m/credential (oMLX), op://Homelab/Unsloth Desktop/api-token (Studio).
+  # suites/code_review reads the Studio key as UNSLOTH_API_KEY; suites/local-llm reads UNSLOTH_TOKEN. Same key.
+  omlx:           {kind: api,  formats: [gguf, mlx], base_url: "http://127.0.0.1:9111/v1", token_env: OMLX_API_KEY, note: "GGUFs run on Splash behind it; only Splash's families are served"}
+  unsloth-studio: {kind: api,  formats: [gguf],      base_url: "http://127.0.0.1:8888/v1", token_env: UNSLOTH_TOKEN, note: "auto context on a Mac stops at 65536 (Qwen4: 262144)"}
+  lmstudio:       {kind: api,  formats: [gguf, mlx], base_url: "http://127.0.0.1:1234/v1", token_env: LMSTUDIO_API_KEY}
+  # LocalRouter is the front door, not an engine: it forwards to one of the above. Runs through it measure the
+  # deployed path (router overhead included). Never use model "auto" in a benchmark.
+  # Its 300 s provider cutoff fails long thinking passes, so don't route benchmarks through it.
+  localrouter:    {kind: api,  formats: [gguf, mlx], base_url: "http://127.0.0.1:3625/v1", token_env: LOCALROUTER_API_KEY, front: true}
+  systemone-gateway: {kind: api, formats: [gguf, mlx], roles: [decision], base_url: "http://127.0.0.1:8700", token_env: SYSTEMONE_GATEWAY_API_KEY}

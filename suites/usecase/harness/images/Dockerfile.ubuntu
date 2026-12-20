@@ -1,0 +1,6 @@
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      sudo logrotate cron systemd jq python3 curl nginx gzip findutils procps passwd ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /root

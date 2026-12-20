@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  role_name: pve_tailscale_cert
+  author: example
+  description: Install + schedule weekly renewal of the Tailscale-issued pveproxy SSL cert on PVE nodes.
+  license: MIT
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+dependencies: []

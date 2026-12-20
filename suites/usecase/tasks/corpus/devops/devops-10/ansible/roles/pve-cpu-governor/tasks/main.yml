@@ -1,0 +1,78 @@
+---
+- name: Check whether cpufreq scaling is available
+  ansible.builtin.stat:
+    path: /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+  register: pve_cpu_governor_sysfs
+
+- name: Skip host without cpufreq scaling
+  ansible.builtin.debug:
+    msg: "No cpufreq sysfs on this host; skipping governor configuration."
+  when: not pve_cpu_governor_sysfs.stat.exists
+
+- name: Configure CPU governor
+  when: pve_cpu_governor_sysfs.stat.exists
+  block:
+    - name: Install governor systemd unit
+      ansible.builtin.template:
+        src: pve-cpu-governor.service.j2
+        dest: /etc/systemd/system/pve-cpu-governor.service
+        owner: root
+        group: root
+        mode: "0644"
+
+    # Deliberately `restarted`, not `started` plus a notify handler. The unit is
+    # Type=oneshot with RemainAfterExit, so once it has run `started` is a no-op:
+    # a changed governor value would install a new unit file, skip re-running,
+    # and the assertions below would then validate the OLD live setting. Handler
+    # notification is also deferred to the end of the play, which is after those
+    # assertions. Restarting every run is cheap (it writes sysfs) and makes the
+    # readback below test the config we just rendered.
+    - name: Enable and (re)run governor unit
+      ansible.builtin.systemd:
+        name: pve-cpu-governor.service
+        enabled: true
+        state: restarted
+        daemon_reload: true
+
+    - name: Read back the applied governor
+      ansible.builtin.slurp:
+        src: /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+      register: pve_cpu_governor_applied
+
+    - name: Assert the governor actually took
+      ansible.builtin.assert:
+        that:
+          - pve_cpu_governor_applied.content | b64decode | trim == pve_cpu_governor
+        fail_msg: >-
+          Governor is {{ pve_cpu_governor_applied.content | b64decode | trim }},
+          expected {{ pve_cpu_governor }}. The unit ran but the setting did not
+          stick; check that the driver supports this governor
+          (scaling_available_governors).
+        success_msg: "Governor is {{ pve_cpu_governor }}."
+
+    - name: Check whether this driver exposes an EPP knob
+      ansible.builtin.stat:
+        path: /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference
+      register: pve_cpu_epp_sysfs
+
+    # EPP is verified separately because it fails differently from the governor:
+    # a misspelled or driver-unsupported value is rejected at write time, and
+    # without a readback the play would report success while the thermal
+    # behaviour being relied on is not in effect.
+    - name: Read back the applied EPP
+      ansible.builtin.slurp:
+        src: /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference
+      register: pve_cpu_epp_applied
+      when: pve_cpu_epp_sysfs.stat.exists
+
+    - name: Assert the EPP actually took
+      ansible.builtin.assert:
+        that:
+          - pve_cpu_epp_applied.content | b64decode | trim == pve_cpu_epp
+        fail_msg: >-
+          EPP is {{ pve_cpu_epp_applied.content | b64decode | trim }}, expected
+          {{ pve_cpu_epp }}. Check energy_performance_available_preferences; note
+          it collapses to just `performance` while the governor is `performance`,
+          so an EPP set before the governor is silently ignored.
+        success_msg: "EPP is {{ pve_cpu_epp }}."
+      when: pve_cpu_epp_sysfs.stat.exists
