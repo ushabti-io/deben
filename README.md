@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/header-dark.png">
+  <img alt="deben: benchmarks local models on your own tasks before they get real work. An Ushabti tool." src="docs/brand/header-light.png" width="100%">
+</picture>
+
 # deben
 
 A deben was the ancient Egyptian unit of weight, the stone set on the scale.
