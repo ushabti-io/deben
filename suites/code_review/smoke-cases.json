@@ -144,7 +144,7 @@
  },
  {
   "id": "writ#39@10cd27247e",
-  "github": "EDKarlsson/writ",
+  "github": "ushabti-io/writ",
   "repo": "~/git/ai-workspace/projects/writ",
   "pr": 39,
   "title": "fix: refuse a .writ/ symlink named through another case (F1)",
@@ -157,7 +157,7 @@
     "line": 399,
     "author": "Copilot",
     "description": "`stored_name` (and the `file_name` handling here) cannot change the result of `in_store` in any state the store can reach, yet it costs a full `read_dir` scan of the link's folder every time `resolve_target` meets a symlink outside `.writ/`.\n\n`link` is known to be a symlink, and `store` canonicalizes to a real directory. `folder.join(name).starts_with(store)` therefore differs from `folder.starts_with(store)` only when `folder.join(name)` equals the canonical store. That would make the link the store itself, a symlinked `.writ`, which is not possible here. `Workspace::at` refuses a symlinked `.writ` through `guard` before any `resolve_target` call. In that case `canonicalize(store)` would follow the link and the comparison would miss anyway. The only other path is the fallback when `canonicalize(store)` fails, which is the same dangling-`.writ` case that `guard` already refuses.\n\nThe doc comment says the name is \"taken as its folder holds it\", which suggests it matters for the `.WRIT` bug, but the `.WRIT` fix comes entirely from canonicalizing the folder. Dropping `stored_name` removes about 25 lines of case-folding logic and a per-symlink directory scan, which can be large for a big output folder. Optional: if the name comparison is kept deliberately, add a test where it decides the outcome.",
-    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899281",
+    "url": "https://github.com/ushabti-io/writ/pull/39#discussion_r4903899281",
     "valid": true,
     "replies": [
      "EDKarlsson: Agreed, fixed in f49463a. `in_store` and `stored_name` are gone, along with the directory scan. The walk now recognizes the store under another spelling once, when the component is added (`store_spelling`): if it matches `.writ` up to ASCII case and canonicalizes to the store, it is replaced by the "
@@ -170,7 +170,7 @@
     "line": 400,
     "author": "Copilot",
     "description": "This fixes only the symlink check. `walk` still returns the path as spelled, so on a case-insensitive file system a target written as `.WRIT/...` keeps that spelling in `resolve_target`'s result. Other checks that compare the resolved target against `self.dir()` as written still miss it, even though `.WRIT` is the store there.\n\nIn `written.rs`, `write_files` does `place.target.strip_prefix(&self.briefs_dir())` to find a target in another brief's folder (`refused_path`, SDD \u00a73.2 Paths and Lock). For `<root>/.WRIT/briefs/<other-id>/docs/SOW-01.md` that returns `Err`, so the other-brief refusal is skipped. The write then lands in another brief's folder while only this brief's lock is held. `any_shared` and the recorded path have the same mismatch. I read this from the code and did not run it on a case-insensitive file system.\n\nThe PR text says the uppercase brief-id variant could not be reproduced, but this `.WRIT` prefix variant has the same root cause as F1. Either normalize the case of the store prefix once in `walk`/`resolve_target` (for example, rewrite a leading component that matches the store by real path to the store's own spelling), so every later comparison sees `.writ`, or add a case-insensitive-FS test showing the other-brief check holds for `.WRIT`.",
-    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899308",
+    "url": "https://github.com/ushabti-io/writ/pull/39#discussion_r4903899308",
     "valid": true,
     "replies": [
      "EDKarlsson: Right, and fixed by the same change in f49463a. `walk` now returns the store's own spelling, so `strip_prefix(&self.briefs_dir())`, `any_shared` and the recorded path all see `.writ`. I also fixed the brief-ID variant on the same line: a folder name is now parsed as the ID it spells in lower case, s"
@@ -183,7 +183,7 @@
     "line": 425,
     "author": "Copilot",
     "description": "Rule 5 (tests must not depend on one machine) and rule 6 (six targets): the new logic is only exercised by a test that returns early on a case-sensitive file system. This is the macOS/Windows-only integration test, which skips when `.WRIT` is not the store. On the Linux targets (4 of the 6), nothing runs the new `in_store` fallback or `stored_name`. The macOS jobs run it on `main` only, so a macOS regression would not show on the PR.\n\n`stored_name` has four branches that nothing tests directly: the exact match, a single entry differing in case, several entries differing in case (falls back to `name`), and none. The fail-closed branch in `in_store` (folder cannot be resolved, so it returns `true`) is untested too. All of these can be covered by platform-independent unit tests in the existing `mod tests` of this file, using a temp folder with entries like `Docs` and `docs`, and none depends on the file system's case rules.",
-    "url": "https://github.com/EDKarlsson/writ/pull/39#discussion_r4903899322",
+    "url": "https://github.com/ushabti-io/writ/pull/39#discussion_r4903899322",
     "valid": true,
     "replies": [
      "EDKarlsson: Covered in f49463a. Three unit tests in `store/mod.rs` run on every OS, the four Linux targets included:\n\n- the store and other names are left as they are;\n- a folder of the same name elsewhere (another project's `.writ`, or a distinct `.WRIT` on a case-sensitive file system) is left alone;\n- the st"

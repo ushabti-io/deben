@@ -19,7 +19,7 @@ the jobs. Nothing new has been run yet.
 | `deben/` | Manifest loader, results schema (`deben/results.py`), runner (`python -m deben.run --dry-run`) |
 | `suites/local-llm/` | November speed, speculative-decoding and decision harness, unchanged (`bench.py`, `spec.py`, `decide.py`, `writ_checks/`) |
 | `suites/usecase/` | The 90 use-case tasks and harness, unchanged; `harness/run.py` imports `../local-llm/models.py` |
-| `suites/code_review/` | Eval harness and answer key for the local PR reviewer, which lives in its own project (`local-review`) |
+| `suites/code_review/` | Eval harness and answer key for the local PR reviewer, which lives in its own project, [ammit](https://github.com/ushabti-io/ammit) |
 | `suites/systemone/` | Decision models through systemone-gateway's `bench` CLI |
 | `results/results.csv` | The one results table for new runs (created on first write) |
 | `results/history.csv` | Past results in the same columns (Aug 2026 agent-bench, Nov 2026 runs and oMLX sweeps); frozen, the raw logs it was built from are not in this repository |
