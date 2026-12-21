@@ -52,3 +52,7 @@ cluster, and `node-N` for the Proxmox hosts.
 - Never benchmark through LocalRouter with model `auto`; it can fail over to another provider.
 - One large model loaded at a time, under 70 GB; `suites/local-llm/stop_all.sh` between models.
 - Imported rows are tagged `source=imported:<origin>` and are never overwritten by new runs.
+
+## License
+
+[Apache-2.0](LICENSE).
