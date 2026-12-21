@@ -1,8 +1,9 @@
 # code_review suite
 
 Benchmarks the local reviewer against a labelled answer key. The reviewer itself (`local_review.py`,
-`review_prompts.py`, `docs_checks.py`) is its own project at `~/git/ai-workspace/projects/local-review`;
-`eval_harness.py` imports it from there (set `LOCAL_REVIEW_HOME` if it lives elsewhere). The prompt version a run
+`review_prompts.py`, `docs_checks.py`) is its own project, [ammit](https://github.com/ushabti-io/ammit) (formerly
+local-review). `eval_harness.py` imports it from a clone, by default `~/git/ai-workspace/projects/local-review`;
+set `LOCAL_REVIEW_HOME` to your ammit clone if it lives elsewhere. The prompt version a run
 used is whatever that checkout holds, so note its commit with each result.
 
 The old copies are in `_moved_to_local_review/` and can be deleted.
